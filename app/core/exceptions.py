@@ -1,0 +1,186 @@
+"""Domain exceptions and their translation into HTTP responses.
+
+Core principle: only text we wrote ourselves reaches the client. Errors from
+external providers (Azure, AWS) are normalised into the exceptions defined here,
+so a caller never sees a vendor traceback, a deployment name, or a fragment of a
+key that happened to end up in an error message.
+
+Debugging details go to the log (the `detail` field); the client receives the
+safe `message`.
+"""
+
+from typing import Any
+
+from fastapi import FastAPI, Request, status
+from fastapi.responses import JSONResponse
+
+from app.core.logging import get_logger
+
+logger = get_logger(__name__)
+
+
+class AppError(Exception):
+    """Base application exception.
+
+    Attributes:
+        message: Safe text that may be shown to the client.
+        detail: Technical context intended for logs only.
+    """
+
+    status_code: int = status.HTTP_500_INTERNAL_SERVER_ERROR
+    error_code: str = "internal_error"
+
+    def __init__(self, message: str, *, detail: str | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.detail = detail
+
+
+# --- Configuration ---
+
+
+class ConfigurationError(AppError):
+    """The application is misconfigured (for example, Azure selected with no key)."""
+
+    status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
+    error_code = "configuration_error"
+
+
+# --- Data ---
+
+
+class NotFoundError(AppError):
+    """The requested resource does not exist."""
+
+    status_code = status.HTTP_404_NOT_FOUND
+    error_code = "not_found"
+
+
+class ValidationError(AppError):
+    """Input failed a domain-level check."""
+
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+    error_code = "validation_error"
+
+
+class GuardrailViolation(ValidationError):
+    """Request rejected by guardrails (too long, prompt injection, and so on)."""
+
+    error_code = "guardrail_violation"
+
+
+# --- External systems ---
+
+
+class ExternalServiceError(AppError):
+    """Base error for calls to an external service."""
+
+    status_code = status.HTTP_502_BAD_GATEWAY
+    error_code = "external_service_error"
+
+
+class LLMError(ExternalServiceError):
+    """Failure while calling the language model."""
+
+    error_code = "llm_error"
+
+
+class LLMTimeoutError(LLMError):
+    """The model did not answer within the allotted time."""
+
+    status_code = status.HTTP_504_GATEWAY_TIMEOUT
+    error_code = "llm_timeout"
+
+
+class LLMRateLimitError(LLMError):
+    """The provider returned 429. Transient, so retrying is worthwhile."""
+
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    error_code = "llm_rate_limit"
+
+
+class LLMAuthenticationError(LLMError):
+    """The key is invalid or lacks permissions.
+
+    Retrying is pointless and only burns time. The client gets a plain 502:
+    what exactly is wrong with our key is none of its business.
+    """
+
+    error_code = "llm_authentication_error"
+
+
+class LLMResponseError(LLMError):
+    """The model responded, but the result could not be parsed."""
+
+    error_code = "llm_response_error"
+
+
+class VectorStoreError(ExternalServiceError):
+    """Vector store failure."""
+
+    error_code = "vector_store_error"
+
+
+class EventPublishError(ExternalServiceError):
+    """Publishing an event to the stream failed.
+
+    Must never fail the user's request: analytics are secondary to answering
+    the question.
+    """
+
+    error_code = "event_publish_error"
+
+
+class IngestionError(AppError):
+    """Failure while processing an uploaded document."""
+
+    status_code = status.HTTP_400_BAD_REQUEST
+    error_code = "ingestion_error"
+
+
+# --- Handlers ---
+
+
+def _error_body(error_code: str, message: str) -> dict[str, Any]:
+    return {"error": {"code": error_code, "message": message}}
+
+
+async def app_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Turn an AppError into a tidy JSON response."""
+    assert isinstance(exc, AppError)  # guaranteed by how the handler is registered
+
+    logger.warning(
+        "Request failed with a domain error",
+        extra={
+            "error_code": exc.error_code,
+            "path": request.url.path,
+            "detail": exc.detail,
+        },
+    )
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=_error_body(exc.error_code, exc.message),
+    )
+
+
+async def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Catch everything unforeseen.
+
+    The response is deliberately generic: an uncaught exception may carry
+    anything, including fragments of configuration.
+    """
+    logger.exception(
+        "Unhandled exception",
+        extra={"path": request.url.path},
+        exc_info=exc,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content=_error_body("internal_error", "Internal server error"),
+    )
+
+
+def register_exception_handlers(app: FastAPI) -> None:
+    """Attach the handlers to the application."""
+    app.add_exception_handler(AppError, app_error_handler)
+    app.add_exception_handler(Exception, unhandled_error_handler)

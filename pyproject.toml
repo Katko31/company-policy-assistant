@@ -1,0 +1,63 @@
+[project]
+name = "company-policy-assistant"
+version = "0.1.0"
+description = "RAG service over company policies: FastAPI, pgvector, Kinesis, Polars, OpenTelemetry"
+readme = "README.md"
+requires-python = ">=3.12"
+
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    # Required by starlette.testclient; starlette>=1.3 deprecates plain httpx here.
+    "httpx2>=2.9",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E",     # pycodestyle
+    "F",     # pyflakes
+    "I",     # isort
+    "UP",    # pyupgrade - modern syntax
+    "B",     # flake8-bugbear
+    "ASYNC", # flake8-async
+    "S",     # flake8-bandit - basic security checks
+    "C4",    # flake8-comprehensions
+    "RUF",   # ruff-specific
+]
+ignore = [
+    "S101",  # assert is allowed (used in tests)
+]
+# Note: RUF001-003 (ambiguous unicode / homoglyphs) are deliberately kept ON.
+# All code, comments and docstrings in this project are English, so any
+# Cyrillic look-alike character is a genuine mistake worth catching.
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S105", "S106"]  # hardcoded test "passwords" are fine in fixtures
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unreachable = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+disallow_untyped_defs = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"

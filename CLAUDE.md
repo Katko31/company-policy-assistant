@@ -1,0 +1,140 @@
+# CLAUDE.md
+
+Guidance for Claude Code when working in this repository.
+
+## Project
+
+**Company Policy Assistant** — a small but production-structured RAG service.
+Users upload company-policy documents (PDF / TXT / CSV) and ask questions such
+as *"Can I book a €240 hotel in Paris?"*. The service retrieves relevant policy
+chunks, builds a grounded prompt, calls an LLM, returns an answer with source
+citations, and publishes an analytics event to Kinesis. A separate consumer
+writes those events to Parquet; a Polars-based service aggregates them into a
+report. The whole path is instrumented with OpenTelemetry.
+
+The goal is **learning the technologies**, not shipping a product. Keep the
+application small and locally runnable, but structure it with real production
+practices.
+
+Full plan: `~/.claude/plans/description-odt-delightful-sprout.md`.
+Original specification: `description.odt`.
+
+## Conventions
+
+- **All code, comments, docstrings, log messages, commit messages and documentation
+  are in English.** Only the chat with the user is in Russian. `RUF001-003`
+  (homoglyph detection) are enabled in ruff precisely to enforce this — a
+  Cyrillic look-alike character in the code is a bug, not a style choice.
+- Python 3.12, fully type-annotated; `mypy --strict` must pass.
+- Formatting and linting via ruff, line length 100.
+- Routes stay thin: validate HTTP input, call a service, return a response.
+  Orchestration belongs in services and pipelines.
+- Business logic depends on protocols in `integrations/*/base.py`, never on
+  Azure or AWS SDKs directly.
+- Long-lived resources (DB pool, HTTP clients) are created in `lifespan`,
+  never at module import time.
+
+## Commands
+
+```bash
+make install    # create .venv and install dependencies
+make env        # create .env from the template
+make dev        # run the dev server on :8000
+make check      # lint + typecheck + tests
+make test       # tests only
+make format     # auto-format
+```
+
+Always run commands through `uv run` (or `make`) so they use the project `.venv`.
+
+## Security rules
+
+**Never read `.env`.** It holds real credentials. Three independent layers keep
+them out of git, out of Claude's context, and out of logs:
+
+1. **Git** — `.gitignore` covers `.env*` (with `.env.example` explicitly
+   re-included). It was created before any other file.
+2. **Claude** — `.claude/settings.json` denies `Read` on `.env` plus shell
+   commands (`cat`, `head`, `tail`, `grep`, `strings`, `base64`, …).
+   `.env.example` stays readable on purpose, so the template can be maintained.
+3. **Code** — every secret field in `app/core/config.py` is a `SecretStr`;
+   printing, logging, or serialising the settings yields `**********`.
+
+Additional rules that follow from these:
+
+- Never declare a secret-derived value as `@computed_field` — those appear in
+  `repr()` **and** `model_dump()`. Use a plain `@property`. This holds even when
+  the value is only a boolean such as "is a key configured": the rule is kept
+  absolute because a rule with exceptions stops being applied consistently.
+  `Settings` must have **no** computed fields at all, and
+  `test_no_computed_fields_are_exposed` enforces exactly that.
+  If some derived state is worth seeing, log it explicitly at startup
+  (see `lifespan` in `app/main.py`) rather than letting it ride along in dumps.
+- Never return raw vendor errors to clients. Normalise them into the exceptions
+  in `app/core/exceptions.py`.
+- Never put credentials, full prompts, chunk text, or full LLM responses into
+  telemetry attributes or logs.
+
+> After editing `.claude/settings.json`, the Claude Code session must be
+> restarted for the rules to take effect.
+
+## Implementation status
+
+Each step is run as a separate session and leaves the application in a working,
+verifiable state.
+
+- [x] **Step 1 — Skeleton, configuration, secret protection**
+  git + `.gitignore`, deny rules, uv project on Python 3.12, directory
+  skeleton, `pydantic-settings` config, JSON logging, exception hierarchy,
+  `lifespan`, `GET /health`, Makefile, README.
+  *Verified: 10 tests pass, ruff and mypy clean, server serves `/health` and `/docs`.*
+
+- [ ] **Step 2 — PostgreSQL + pgvector**
+  Docker Compose (`pgvector/pgvector:pg17`), async engine in `lifespan`,
+  SQLAlchemy 2.0 models (`Document`, `DocumentChunk`, `Conversation`,
+  `ChatMessage`), Alembic migration with the `vector` extension and an HNSW
+  index, `/health` extended with a real DB check.
+
+- [ ] **Step 3 — Document ingestion**
+  `EmbeddingClient` protocol, fake embedder (hashing trick), Azure embedder,
+  `pgvector` store, chunking, PDF/TXT extraction, CSV via Polars lazy API,
+  `POST /api/v1/documents/upload`, sample data.
+
+- [ ] **Step 4 — RAG pipeline**
+  `LLMClient` protocol, fake and Azure clients (Tenacity retries, jitter,
+  semaphore, explicit timeouts, normalised errors), input/context/output
+  guardrails, `PromptBuilder`, `POST /api/v1/chat`.
+
+- [ ] **Step 5 — Kinesis events**
+  `EventPublisher` protocol, `aioboto3` producer, LocalStack in Compose,
+  consumer process writing date-partitioned Parquet with `event_id`
+  deduplication. Publishing failures must never fail a chat request.
+
+- [ ] **Step 6 — Polars analytics**
+  `pl.scan_parquet` aggregation (counts, success rate, average and p95 latency,
+  token totals, retries, 429s, empty retrieval rate),
+  `GET /api/v1/analytics/summary`.
+
+- [ ] **Step 7 — Observability**
+  OpenTelemetry SDK and auto-instrumentation, manual spans, Prometheus metrics,
+  Collector, Tempo, provisioned Grafana dashboard, optional LangSmith.
+
+- [ ] **Step 8 — Integration tests and documentation**
+  End-to-end ingestion, pgvector retrieval, full chat pipeline with a mocked
+  LLM, LocalStack publishing, analytics endpoint, final README.
+
+## Decisions made
+
+| Topic | Decision |
+|---|---|
+| LLM access | No Azure credentials yet. Both adapters live behind one protocol; `LLM_PROVIDER=fake` is the default and needs no network. Switching to Azure is one environment variable. |
+| Fake embeddings | Hashing trick over tokens, not random vectors — lexical overlap yields meaningful cosine similarity, so vector search is actually exercised without Azure. |
+| Embedding size | 1536 for both providers, matching `text-embedding-3-small`, so the schema survives a provider switch. |
+| Secrets | `.env` + `.gitignore` + deny rules + `SecretStr`. SOPS/age only if the project moves to a shared repository. |
+| Scope | All six phases of the specification, split into eight verifiable steps. |
+| Git | Initialised on `main`. Commits only when the user asks. |
+
+## Out of scope
+
+No frontend (Swagger UI is enough). Do not introduce Kafka, Celery, Redis,
+Kubernetes, or Spark — the specification rules them out explicitly.

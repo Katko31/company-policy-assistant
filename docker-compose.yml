@@ -6,6 +6,13 @@
 # The application itself is normally run on the host with `make dev` for fast
 # reloads; the `app` service exists so the whole stack can also be started with
 # containers only.
+#
+# Credentials come from .env and have no fallback on purpose. A default such as
+# POSTGRES_PASSWORD:-postgres looks convenient but creates a trap: the container
+# would initialise with that password while the application, whose own default
+# is empty, fails to authenticate -- and because a database password is fixed
+# when the data volume is first created, changing .env afterwards does not fix
+# it. Failing loudly at startup is far cheaper than debugging that later.
 
 services:
   postgres:
@@ -14,9 +21,9 @@ services:
     image: pgvector/pgvector:pg17
     container_name: policy-postgres
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
-      POSTGRES_DB: ${POSTGRES_DB:-policy_assistant}
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env (run 'make env')}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (run 'make env')}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env (run 'make env')}
     ports:
       # Exposed so the host can run migrations and connect with psql.
       - "${POSTGRES_PORT:-5432}:5432"
@@ -25,12 +32,34 @@ services:
     healthcheck:
       # Other services must wait for the database to accept connections, not
       # merely for the container to exist.
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-policy_assistant}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 10
       start_period: 10s
     restart: unless-stopped
+
+  migrate:
+    # Runs once and exits. `app` waits for it to succeed, so the API never
+    # starts against a schema that does not exist yet: a healthy database is
+    # not the same thing as a migrated one.
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: policy-migrate
+    command: ["alembic", "upgrade", "head"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    profiles:
+      - full
 
   app:
     build:
@@ -51,6 +80,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     restart: unless-stopped
     profiles:
       # Not started by default: `make up` brings up infrastructure only, while

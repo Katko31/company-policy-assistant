@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install dev lint format typecheck test test-integration check check-all env \
+.PHONY: help install dev lint format typecheck test test-integration check check-all env require-env \
         up up-all down logs psql migrate migrate-down migration reset-db
 
 help:  ## Show available commands
@@ -17,7 +17,15 @@ env:  ## Create .env from the template (never overwrites an existing file)
 
 # --- Infrastructure ---
 
-up:  ## Start infrastructure (PostgreSQL); the API runs on the host
+require-env:  ## Fail with a clear message when .env is missing
+	@test -f .env || { \
+		echo "ERROR: .env is missing. Run 'make env' first."; \
+		echo "Compose reads database credentials from it and has no fallback,"; \
+		echo "so that the container and the application cannot disagree."; \
+		exit 1; \
+	}
+
+up: require-env  ## Start infrastructure (PostgreSQL); the API runs on the host
 	docker compose up -d
 	@echo "Waiting for PostgreSQL to become healthy..."
 	@until [ "$$(docker inspect --format='{{.State.Health.Status}}' policy-postgres 2>/dev/null)" = "healthy" ]; do \
@@ -25,7 +33,7 @@ up:  ## Start infrastructure (PostgreSQL); the API runs on the host
 	done
 	@echo "PostgreSQL is ready."
 
-up-all:  ## Start everything in containers, including the API
+up-all: require-env  ## Start everything in containers: migrations run before the API
 	docker compose --profile full up -d --build
 
 down:  ## Stop all containers (data volume is kept)

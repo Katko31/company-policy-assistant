@@ -10,6 +10,7 @@ or rolls back around the request, so routes never manage transactions by hand.
 """
 
 from collections.abc import AsyncIterator
+from typing import Any
 
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -24,18 +25,61 @@ from app.core.logging import get_logger
 logger = get_logger(__name__)
 
 
+def build_connect_args(settings: Settings) -> dict[str, Any]:
+    """Assemble the driver-level connection arguments.
+
+    Separate from `create_engine` so the timeout policy can be asserted directly
+    in tests, without reaching into SQLAlchemy's internals to find out what was
+    passed to the driver.
+    """
+    return {
+        "timeout": settings.db_connect_timeout_seconds,
+        "command_timeout": settings.db_command_timeout_seconds,
+        # Applied by the server to every session opened through this engine.
+        "server_settings": {
+            "statement_timeout": str(int(settings.db_statement_timeout_seconds * 1000)),
+            "idle_in_transaction_session_timeout": str(
+                int(settings.db_idle_in_transaction_timeout_seconds * 1000)
+            ),
+            "application_name": settings.app_name,
+        },
+    }
+
+
 def create_engine(settings: Settings) -> AsyncEngine:
-    """Build the async engine.
+    """Build the async engine with explicit bounds at every layer.
 
     `pool_pre_ping` costs one trivial round trip per checkout and in exchange
     removes the classic failure where a connection killed by the database or a
     firewall is handed to a request and fails it.
+
+    The timeouts matter more than they look. Left at their defaults, asyncpg
+    waits 60 s to connect and runs a statement forever, and PostgreSQL enforces
+    no limit of its own. One stuck query then holds its connection until
+    something external intervenes; enough of them exhaust the pool and the
+    service stops answering entirely. Four separate limits are needed because
+    they fail in different places:
+
+      - connect timeout   -- the server is unreachable or not accepting;
+      - command timeout   -- the client gives up on a slow statement;
+      - statement_timeout -- the server stops executing it too, so abandoning a
+                             query actually frees the resources it was using;
+      - idle in transaction -- a transaction left open holds locks and blocks
+                             vacuum even though nothing is running.
+
+    `pool_timeout` bounds the wait for a free connection, so a saturated pool
+    fails fast instead of queueing requests indefinitely.
     """
     return create_async_engine(
         settings.database_url,
         pool_pre_ping=True,
-        pool_size=10,
-        max_overflow=5,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+        pool_timeout=settings.db_pool_timeout_seconds,
+        # Recycle connections periodically: long-lived ones accumulate
+        # server-side state and are the first to be dropped by intermediaries.
+        pool_recycle=1800,
+        connect_args=build_connect_args(settings),
         # SQL echo would print query parameters, which for this application
         # include document text. Diagnostics belong in telemetry instead.
         echo=False,

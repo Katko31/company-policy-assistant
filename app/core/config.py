@@ -61,6 +61,25 @@ class Settings(BaseSettings):
     postgres_password: SecretStr = SecretStr("")
     postgres_db: str = "policy_assistant"
 
+    # --- Database timeouts and pool ---
+    # Every one of these has an unbounded or near-unbounded driver default:
+    # asyncpg connects with a 60 s timeout and runs statements with no limit at
+    # all. Without explicit bounds a single stuck query holds its connection
+    # until the server closes it, and enough of those exhaust the pool and take
+    # the whole service down. Each layer needs its own limit.
+    db_connect_timeout_seconds: float = Field(default=5.0, gt=0)
+    # Client-side cap on a single statement.
+    db_command_timeout_seconds: float = Field(default=30.0, gt=0)
+    # Server-side cap, enforced by PostgreSQL itself. Also covers the case where
+    # the client stops waiting but the query keeps consuming server resources.
+    db_statement_timeout_seconds: float = Field(default=30.0, gt=0)
+    # A transaction left open holds locks and blocks vacuum; this bounds it.
+    db_idle_in_transaction_timeout_seconds: float = Field(default=60.0, gt=0)
+    # How long a request waits for a free connection before failing fast.
+    db_pool_timeout_seconds: float = Field(default=10.0, gt=0)
+    db_pool_size: int = Field(default=10, gt=0)
+    db_max_overflow: int = Field(default=5, ge=0)
+
     # --- Provider selection ---
     llm_provider: LLMProvider = LLMProvider.FAKE
 

@@ -49,6 +49,30 @@ make reset-db   # drop the volume and rebuild the schema from scratch
 
 Run `make help` for the full list.
 
+## Database conventions
+
+These are easy to break silently, so they are stated rather than implied.
+
+- **Schema comes from migrations only. Never `Base.metadata.create_all`.**
+  The HNSW index lives in the migration, not in the model, because its build
+  parameters are DDL-level tuning. A schema created with `create_all` therefore
+  has no ANN index: `test_hnsw_index_exists_with_cosine_ops` fails and retrieval
+  silently degrades to a sequential scan. Tests get their schema by running
+  `make migrate`, not by creating tables.
+- **`autoflush=False` is deliberate**, so pending objects are not written at
+  unpredictable moments. The cost is that service code must call
+  `await session.flush()` before any query that depends on objects added in the
+  same transaction.
+- **Every timeout is explicit** in `build_connect_args`. The driver defaults are
+  60 s to connect and *no limit* on statements, which lets one stuck query hold
+  a pooled connection indefinitely. `tests/unit/test_session.py` pins this.
+- **Compose has no credential fallbacks.** A default password would let the
+  container initialise with one value while the application uses another, and a
+  database password is fixed when its volume is first created — so a later fix
+  in `.env` does not take effect. Missing variables must fail loudly instead.
+- When real retrieval arrives, revisit HNSW `ef_search` (default 40). It bounds
+  recall, and the default is low for anything beyond a small `top_k`.
+
 ## Tests that skip
 
 Integration tests skip themselves when their dependency is unreachable, so

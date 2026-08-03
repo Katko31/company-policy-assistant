@@ -34,13 +34,17 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
-def database_is_reachable() -> bool:
-    """Check whether something accepts TCP connections on the database port.
+def database_port_is_open() -> bool:
+    """Check whether anything accepts TCP connections on the database port.
 
     A plain socket probe, not a real connection: this runs during report-header
     generation, where an async engine cannot be created and a slow check would
-    stall every test run. It answers "is anything listening", which is the
-    question that distinguishes "no database started" from "database broken".
+    stall every test run.
+
+    It deliberately answers a narrow question -- "is something listening" -- and
+    says nothing about credentials or whether migrations have been applied. The
+    header wording reflects that: an open port means the tests will attempt to
+    run, not that they will pass.
     """
     settings = Settings()
     try:
@@ -55,14 +59,17 @@ def database_is_reachable() -> bool:
 
 def pytest_report_header(config: pytest.Config) -> list[str]:
     """Announce database availability before the run starts."""
-    if database_is_reachable():
-        return ["database: reachable - integration tests will run"]
+    if database_port_is_open():
+        return [
+            "database: port open - integration tests will be attempted "
+            "(a failure here may mean migrations are missing: 'make migrate')"
+        ]
 
     if config.getoption("--require-db"):
-        return ["database: UNREACHABLE - integration tests will FAIL (--require-db)"]
+        return ["database: PORT CLOSED - integration tests will FAIL (--require-db)"]
 
     return [
-        "database: UNREACHABLE - integration tests will be SKIPPED "
+        "database: PORT CLOSED - integration tests will be SKIPPED "
         "(run 'make up && make migrate', or use --require-db to make this an error)"
     ]
 

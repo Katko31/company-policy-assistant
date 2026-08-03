@@ -7,9 +7,6 @@ startup/shutdown logic: a resource is created once, reused by every request, and
 reliably released. Creating such objects at module level is wrong: they would
 come into existence at import time, breaking tests and preventing clean
 shutdown.
-
-For now lifespan only configures logging, because there is nothing to connect to
-yet. The SQLAlchemy engine joins it in step 2.
 """
 
 from collections.abc import AsyncIterator
@@ -21,6 +18,7 @@ from app.api.routes import health
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import get_logger, setup_logging
+from app.db.session import create_engine, create_session_factory, dispose_engine
 
 logger = get_logger(__name__)
 
@@ -43,11 +41,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         },
     )
 
-    # The database engine and external clients will be wired up here in later steps.
+    # Creating the engine does not connect: the pool fills lazily on first use.
+    # Startup therefore does not fail when the database is briefly unavailable,
+    # and /health reports the real state instead.
+    engine = create_engine(settings)
     app.state.settings = settings
+    app.state.db_engine = engine
+    app.state.db_session_factory = create_session_factory(engine)
 
     yield
 
+    await dispose_engine(engine)
     logger.info("Application stopped")
 
 

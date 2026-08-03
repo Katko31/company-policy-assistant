@@ -39,11 +39,16 @@ Original specification: `description.odt`.
 ```bash
 make install    # create .venv and install dependencies
 make env        # create .env from the template
+make up         # start PostgreSQL and wait until it is healthy
+make migrate    # apply migrations
 make dev        # run the dev server on :8000
 make check      # lint + typecheck + tests
-make test       # tests only
-make format     # auto-format
+make psql       # open a psql shell
+make reset-db   # drop the volume and rebuild the schema from scratch
 ```
+
+Run `make help` for the full list. Integration tests skip themselves when no
+database is reachable, so `make test` is safe without Docker running.
 
 Always run commands through `uv run` (or `make`) so they use the project `.venv`.
 
@@ -89,11 +94,15 @@ verifiable state.
   `lifespan`, `GET /health`, Makefile, README.
   *Verified: 10 tests pass, ruff and mypy clean, server serves `/health` and `/docs`.*
 
-- [ ] **Step 2 — PostgreSQL + pgvector**
-  Docker Compose (`pgvector/pgvector:pg17`), async engine in `lifespan`,
-  SQLAlchemy 2.0 models (`Document`, `DocumentChunk`, `Conversation`,
-  `ChatMessage`), Alembic migration with the `vector` extension and an HNSW
-  index, `/health` extended with a real DB check.
+- [x] **Step 2 — PostgreSQL + pgvector**
+  Docker Compose (`pgvector/pgvector:pg17`) with a healthcheck, async engine and
+  session factory created in `lifespan`, SQLAlchemy 2.0 models (`Document`,
+  `DocumentChunk`, `Conversation`, `ChatMessage`), Alembic on the async template
+  with the initial migration (`vector` extension, four tables, HNSW index using
+  `vector_cosine_ops`), `/health` returning 503 when the database is down.
+  *Verified: 22 tests pass (integration ones skip without a database), migration
+  applies and rolls back cleanly, autogenerate reports no drift, cosine search
+  ranks correctly, cascade delete works, ruff and mypy clean.*
 
 - [ ] **Step 3 — Document ingestion**
   `EmbeddingClient` protocol, fake embedder (hashing trick), Azure embedder,

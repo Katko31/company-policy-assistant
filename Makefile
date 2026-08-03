@@ -1,9 +1,12 @@
 .DEFAULT_GOAL := help
-.PHONY: help install dev lint format typecheck test check env
+.PHONY: help install dev lint format typecheck test check env \
+        up up-all down logs psql migrate migrate-down migration reset-db
 
 help:  ## Show available commands
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
-		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
+		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
+
+# --- Setup ---
 
 install:  ## Install dependencies into .venv
 	uv sync
@@ -12,8 +15,51 @@ env:  ## Create .env from the template (never overwrites an existing file)
 	@test -f .env && echo ".env already exists - left untouched" \
 		|| (cp .env.example .env && chmod 600 .env && echo ".env created, mode 600")
 
+# --- Infrastructure ---
+
+up:  ## Start infrastructure (PostgreSQL); the API runs on the host
+	docker compose up -d
+	@echo "Waiting for PostgreSQL to become healthy..."
+	@until [ "$$(docker inspect --format='{{.State.Health.Status}}' policy-postgres 2>/dev/null)" = "healthy" ]; do \
+		sleep 1; \
+	done
+	@echo "PostgreSQL is ready."
+
+up-all:  ## Start everything in containers, including the API
+	docker compose --profile full up -d --build
+
+down:  ## Stop all containers (data volume is kept)
+	docker compose down
+
+logs:  ## Follow container logs
+	docker compose logs -f
+
+psql:  ## Open a psql shell against the local database
+	docker exec -it policy-postgres psql -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-policy_assistant}
+
+reset-db:  ## Drop the database volume and recreate the schema from scratch
+	docker compose down -v
+	$(MAKE) up
+	$(MAKE) migrate
+
+# --- Migrations ---
+
+migrate:  ## Apply all pending migrations
+	uv run alembic upgrade head
+
+migrate-down:  ## Roll back the most recent migration
+	uv run alembic downgrade -1
+
+migration:  ## Generate a migration from model changes: make migration m="add x"
+	@test -n "$(m)" || (echo 'Usage: make migration m="description"'; exit 1)
+	uv run alembic revision --autogenerate -m "$(m)"
+
+# --- Application ---
+
 dev:  ## Run the development server with auto-reload
 	uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+
+# --- Quality ---
 
 lint:  ## Check style and catch common mistakes
 	uv run ruff check .

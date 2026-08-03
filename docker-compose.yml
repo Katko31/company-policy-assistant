@@ -1,0 +1,61 @@
+# Local development stack.
+#
+# Only PostgreSQL is defined at this step. LocalStack, the events consumer and
+# the observability stack join in later steps.
+#
+# The application itself is normally run on the host with `make dev` for fast
+# reloads; the `app` service exists so the whole stack can also be started with
+# containers only.
+
+services:
+  postgres:
+    # The pgvector image is plain PostgreSQL with the extension already
+    # compiled in, so the migration only has to CREATE EXTENSION.
+    image: pgvector/pgvector:pg17
+    container_name: policy-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-policy_assistant}
+    ports:
+      # Exposed so the host can run migrations and connect with psql.
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      # Other services must wait for the database to accept connections, not
+      # merely for the container to exist.
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-policy_assistant}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: policy-api
+    env_file:
+      # Secrets stay in .env, which is never committed and never baked into the
+      # image; the file is read at container start.
+      - path: .env
+        required: false
+    environment:
+      # Inside the compose network the database is reachable by service name.
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    profiles:
+      # Not started by default: `make up` brings up infrastructure only, while
+      # the API runs on the host. Use `make up-all` to include it.
+      - full
+
+volumes:
+  postgres_data:

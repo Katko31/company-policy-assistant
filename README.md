@@ -10,12 +10,12 @@ The purpose of the project is to work through the technologies involved —
 FastAPI, pgvector, Kinesis, Polars, OpenTelemetry — so the application stays
 small and runs locally, while following real production practices.
 
-## Status: step 1 of 8 — skeleton
+## Status: step 2 of 8 — database
 
 | Step | Content | Status |
 |----|-----------|--------|
 | 1 | Skeleton, configuration, logging, `/health`, secret protection | done |
-| 2 | PostgreSQL + pgvector, models, Alembic, Docker Compose | — |
+| 2 | PostgreSQL + pgvector, models, Alembic, Docker Compose | done |
 | 3 | Document upload, chunking, embeddings, vector search | — |
 | 4 | RAG pipeline, guardrails, prompt builder, LLM client | — |
 | 5 | Kinesis, LocalStack, consumer, Parquet | — |
@@ -27,20 +27,52 @@ small and runs locally, while following real production practices.
 
 ```bash
 make install     # create .venv and install dependencies
-make env         # create .env from the template (optional in step 1)
+make env         # create .env from the template
+make up          # start PostgreSQL and wait until it is healthy
+make migrate     # create the schema
 make dev         # run the server
 ```
 
 Then:
 
-- http://127.0.0.1:8000/health — health check
+- http://127.0.0.1:8000/health — health check, including the database
 - http://127.0.0.1:8000/docs — Swagger UI
 
 Quality checks:
 
 ```bash
 make check       # style + types + tests
+make help        # all available commands
 ```
+
+Integration tests skip themselves when no database is reachable, so `make test`
+works without Docker running.
+
+## Database
+
+PostgreSQL runs in Docker from the `pgvector/pgvector:pg17` image, which ships
+the extension precompiled. The schema is managed by Alembic; the initial
+migration enables the `vector` extension, creates four tables, and builds an
+HNSW index over the embeddings using `vector_cosine_ops`.
+
+HNSW rather than IVFFlat because IVFFlat needs representative data present
+before it can build meaningful lists, whereas the schema is created before any
+document exists. Cosine distance because both embedding providers return
+normalised vectors — an index built for another metric would simply be ignored
+by the planner, leaving retrieval correct but slow.
+
+Useful commands:
+
+```bash
+make psql        # psql shell against the local database
+make migration m="add something"   # generate a migration from model changes
+make migrate-down                  # roll back the last migration
+make reset-db                      # drop the volume and rebuild from scratch
+```
+
+The connection URL is never written to `alembic.ini`: that file is committed,
+so a password there would end up in git history. `migrations/env.py` builds the
+URL at runtime from the application settings.
 
 ## Requirements
 

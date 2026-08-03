@@ -8,7 +8,6 @@ vector type round-trips through the driver, and that similarity search actually
 orders results the way retrieval will depend on.
 """
 
-import os
 import uuid
 from collections.abc import AsyncIterator
 
@@ -25,11 +24,14 @@ pytestmark = pytest.mark.integration
 
 
 def _settings() -> Settings:
-    """Settings pointing at the local test database."""
-    return Settings(
-        _env_file=None,  # type: ignore[call-arg]
-        postgres_password=os.environ.get("POSTGRES_PASSWORD", "postgres"),
-    )
+    """Settings for the local test database, read the same way the app reads them.
+
+    Deliberately NOT `_env_file=None`: these tests must talk to the database the
+    developer actually runs, which is configured in .env. Pinning a hardcoded
+    password here made every test skip silently as soon as .env used a different
+    one -- the worst outcome, since a skipped test looks like a passing one.
+    """
+    return Settings()
 
 
 @pytest_asyncio.fixture

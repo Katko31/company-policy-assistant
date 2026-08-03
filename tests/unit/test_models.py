@@ -69,6 +69,26 @@ def test_messages_are_deleted_with_their_conversation() -> None:
     assert relationship.cascade.delete_orphan
 
 
+def test_every_document_status_is_reachable() -> None:
+    """No status may exist that the code can never produce.
+
+    The enum previously declared PENDING, PROCESSING and FAILED, none of which
+    was reachable: ingestion writes the row only after it succeeds, and the
+    failure path rolled back with the request transaction. An unreachable state
+    invites `if status == FAILED` checks that can never fire, which is worse
+    than the state simply not existing.
+    """
+    from app.db.models import DocumentStatus
+
+    assert [status.value for status in DocumentStatus] == ["ready"]
+
+
+def test_status_has_no_default() -> None:
+    """A row must not acquire a status nobody chose."""
+    assert Document.__table__.c.status.default is None
+    assert Document.__table__.c.status.nullable is False
+
+
 def test_retrieval_columns_are_not_nullable() -> None:
     """A chunk without text or embedding is unusable for retrieval."""
     assert DocumentChunk.__table__.c.text.nullable is False

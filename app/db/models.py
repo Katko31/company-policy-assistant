@@ -62,12 +62,26 @@ class TimestampMixin:
 
 
 class DocumentStatus(StrEnum):
-    """Ingestion state of a document."""
+    """Ingestion state of a document.
 
-    PENDING = "pending"
-    PROCESSING = "processing"
+    Only READY exists today, and that is deliberate rather than an oversight.
+    Ingestion happens entirely before the row is written, so a document is
+    inserted only once it is fully extracted, embedded and stored; a failure
+    writes nothing at all.
+
+    Earlier versions also declared PENDING, PROCESSING and FAILED. None of them
+    was reachable -- the failure path rolled back with the request transaction,
+    so a FAILED row never appeared. They were removed rather than kept "for
+    later" because an unreachable state invites code like `if status == FAILED`
+    that can never run, and a check that silently never fires is worse than an
+    absent feature.
+
+    The column stays because clients read it, and because moving ingestion to a
+    background job later would genuinely need PENDING and FAILED back -- at
+    which point they can be added together with the code that produces them.
+    """
+
     READY = "ready"
-    FAILED = "failed"
 
 
 class Document(TimestampMixin, Base):
@@ -78,7 +92,9 @@ class Document(TimestampMixin, Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     filename: Mapped[str] = mapped_column(String(512), nullable=False)
     content_type: Mapped[str] = mapped_column(String(128), nullable=False)
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default=DocumentStatus.PENDING)
+    # No default: the status is always stated explicitly at insert time, so a
+    # row cannot quietly acquire a state nobody chose.
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
     chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # Free-form provenance: source path, page count, ingestion parameters.
     doc_metadata: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)

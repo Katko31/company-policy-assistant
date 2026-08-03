@@ -77,6 +77,25 @@ These are easy to break silently, so they are stated rather than implied.
   from using it and silently turns every search into a sequential scan.
   `PgVectorStore.search` converts to similarity only after retrieval.
 
+## Transaction conventions
+
+- **Never hold a transaction across a network call.** Slow remote work
+  (embedding, LLM calls) must complete *before* the first write. A flush opens a
+  transaction, and the connection then sits `idle in transaction` until commit --
+  which trips `idle_in_transaction_session_timeout` and holds one of fifteen
+  pooled connections while doing nothing. `IngestionPipeline` is ordered this
+  way deliberately: extract and embed first, then a short write transaction.
+  `test_no_database_work_precedes_embedding` enforces it.
+- **A failed request writes nothing.** The request transaction is rolled back
+  whole when an error propagates, so any "record the failure" row written in the
+  same session disappears with it. Recording failures requires a separately
+  committed transaction; until that is genuinely needed, failures are reported
+  to the client and logged, not stored. Do not reintroduce a create-then-mark-
+  failed flow -- it silently does nothing.
+- **Enforce size limits while reading, not after.** `await file.read()` followed
+  by a length check enforces nothing: the data is already in memory. See
+  `_read_within_limit`.
+
 ## Retrieval conventions
 
 - **`SIMILARITY_THRESHOLD` is provider-specific.** The fake embedder compares

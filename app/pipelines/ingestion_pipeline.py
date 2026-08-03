@@ -4,15 +4,25 @@ Orchestrates the path from uploaded bytes to searchable chunks:
 
     detect type -> extract text -> chunk -> embed -> store
 
-Embedding is the slow, remote and rate-limited step, so texts are sent in
-batches rather than one call per chunk. The batch size is bounded for the same
-reason inserts are: it caps how much work a single failure discards and keeps
-memory flat for large documents.
+**Order matters here, not just correctness of each step.** Everything before
+storage happens with no database work at all, and only then does a short
+transaction write the document and its chunks.
 
-The whole thing runs in the caller's transaction. Either a document and all its
-chunks become visible, or neither does -- a half-ingested document would answer
-questions from part of a policy while silently omitting the rest, which is worse
-than not having ingested it at all.
+The reason is that embedding is slow and remote. Creating the document row first
+would flush, opening a transaction, and the connection would then sit `idle in
+transaction` for the entire embedding phase -- seconds with the fake provider,
+potentially minutes with Azure for a large document. That trips the
+`idle_in_transaction_session_timeout` configured in step 2, so PostgreSQL kills
+the session mid-ingestion, and until it does the connection is held out of a
+pool of fifteen while doing nothing but waiting on the network.
+
+A consequence worth stating plainly: a failed upload leaves no row behind. The
+alternative -- recording the failure -- requires a second, independently
+committed transaction, because the request's transaction is rolled back whole
+when the error propagates. That machinery is not worth it here: the client gets
+a precise error and the failure is logged with the reason. A `FAILED` row that
+silently never appeared, as an earlier version of this file produced, is far
+worse than no row at all.
 """
 
 import uuid
@@ -70,63 +80,64 @@ class IngestionPipeline:
         filename: str,
         declared_content_type: str | None,
     ) -> IngestionResult:
-        """Ingest one uploaded file."""
+        """Ingest one uploaded file.
+
+        Raises:
+            IngestionError: The file cannot be processed. Nothing is written.
+        """
+        # --- Phase 1: no database work ------------------------------------
         content_type = detect_content_type(filename, declared_content_type)
 
-        document = await self._repository.create(
+        try:
+            chunks = extract_chunks(content, content_type)
+        except AppError:
+            raise
+        except Exception as exc:
+            logger.exception(
+                "Unexpected extraction failure",
+                extra={"document_filename": filename},
+                exc_info=exc,
+            )
+            raise IngestionError("The document could not be processed.") from exc
+
+        if not chunks:
+            raise IngestionError("The document produced no text to index.")
+
+        logger.info(
+            "Document extracted",
+            extra={
+                "document_filename": filename,
+                "content_type": content_type.value,
+                "chunk_count": len(chunks),
+            },
+        )
+
+        # The slow, remote step. Still outside any transaction.
+        embeddings = await self._embed_in_batches([chunk.text for chunk in chunks])
+
+        # --- Phase 2: short transaction -----------------------------------
+        document = await self._repository.create_ready(
             filename=filename,
             content_type=content_type.value,
+            chunk_count=len(chunks),
             metadata={
                 "size_bytes": len(content),
                 "embedding_model": self._embeddings.model_name,
             },
         )
 
-        try:
-            chunks = extract_chunks(content, content_type)
-            logger.info(
-                "Document extracted",
-                extra={
-                    "document_id": str(document.id),
-                    "content_type": content_type.value,
-                    "chunk_count": len(chunks),
-                },
-            )
-
-            embeddings = await self._embed_in_batches([chunk.text for chunk in chunks])
-
-            stored = await self._vector_store.add_chunks(
-                [
-                    ChunkToStore(
-                        document_id=document.id,
-                        chunk_index=chunk.index,
-                        text=chunk.text,
-                        embedding=embedding,
-                        page=chunk.page,
-                    )
-                    for chunk, embedding in zip(chunks, embeddings, strict=True)
-                ]
-            )
-
-            await self._repository.mark_ready(document, stored)
-
-        except AppError as exc:
-            # Domain errors already carry a safe message, so the reason can be
-            # recorded as-is and re-raised for the caller to translate to HTTP.
-            await self._repository.mark_failed(document, exc.message)
-            logger.warning(
-                "Ingestion failed",
-                extra={"document_id": str(document.id), "detail": exc.detail},
-            )
-            raise
-        except Exception as exc:
-            await self._repository.mark_failed(document, "unexpected ingestion error")
-            logger.exception(
-                "Unexpected ingestion failure",
-                extra={"document_id": str(document.id)},
-                exc_info=exc,
-            )
-            raise IngestionError("The document could not be processed.") from exc
+        stored = await self._vector_store.add_chunks(
+            [
+                ChunkToStore(
+                    document_id=document.id,
+                    chunk_index=chunk.index,
+                    text=chunk.text,
+                    embedding=embedding,
+                    page=chunk.page,
+                )
+                for chunk, embedding in zip(chunks, embeddings, strict=True)
+            ]
+        )
 
         logger.info(
             "Document ingested",
@@ -145,9 +156,6 @@ class IngestionPipeline:
 
     async def _embed_in_batches(self, texts: list[str]) -> list[list[float]]:
         """Embed texts in bounded batches, preserving order."""
-        if not texts:
-            raise IngestionError("The document produced no text to index.")
-
         vectors: list[list[float]] = []
         for start in range(0, len(texts), self._embed_batch_size):
             batch = texts[start : start + self._embed_batch_size]

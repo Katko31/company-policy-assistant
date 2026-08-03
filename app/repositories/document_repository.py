@@ -19,45 +19,37 @@ class DocumentRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def create(
+    async def create_ready(
         self,
         *,
         filename: str,
         content_type: str,
+        chunk_count: int,
         metadata: dict[str, Any] | None = None,
     ) -> Document:
-        """Insert a document in the pending state.
+        """Insert a document that has already been extracted and embedded.
 
-        The row is created before processing starts so that a failure partway
-        through still leaves a record explaining what happened, rather than the
-        upload vanishing without trace.
+        The row is written at the end rather than at the start, so the
+        transaction stays short and does not span the slow embedding phase.
+
+        This is deliberately the only way to create a document. An earlier
+        version inserted a pending row first and updated it to `FAILED` on
+        error, which never worked: the request's transaction is rolled back
+        whole when the error propagates, taking the failure record with it.
+        Recording failures would require a separately committed transaction,
+        which this project does not need -- the client gets a precise error and
+        the pipeline logs the reason.
         """
         document = Document(
             filename=filename,
             content_type=content_type,
-            status=DocumentStatus.PENDING,
-            chunk_count=0,
+            status=DocumentStatus.READY,
+            chunk_count=chunk_count,
             doc_metadata=metadata or {},
         )
         self._session.add(document)
         await self._session.flush()
         return document
-
-    async def mark_ready(self, document: Document, chunk_count: int) -> None:
-        """Record successful ingestion."""
-        document.status = DocumentStatus.READY
-        document.chunk_count = chunk_count
-        await self._session.flush()
-
-    async def mark_failed(self, document: Document, reason: str) -> None:
-        """Record failed ingestion together with the reason.
-
-        The reason is stored for operators; it is a short internal description,
-        never a raw vendor error.
-        """
-        document.status = DocumentStatus.FAILED
-        document.doc_metadata = {**document.doc_metadata, "failure_reason": reason}
-        await self._session.flush()
 
     async def get(self, document_id: uuid.UUID) -> Document | None:
         """Fetch a document by id."""

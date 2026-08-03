@@ -52,6 +52,34 @@ def test_colliding_keys_are_preserved_under_a_prefix() -> None:
     assert record.filename.endswith(".py")
 
 
+def test_console_format_keeps_the_context() -> None:
+    """The readable format must not drop `extra`.
+
+    A plain logging.Formatter prints only the message, so the console format --
+    which exists for local debugging -- would hide the error code, the path and
+    the failure detail exactly when they are needed.
+    """
+    from app.core.logging import ConsoleFormatter
+
+    record = logging.LogRecord(
+        name="app.core.exceptions",
+        level=logging.WARNING,
+        pathname=__file__,
+        lineno=1,
+        msg="Request failed with a domain error",
+        args=(),
+        exc_info=None,
+    )
+    record.error_code = "ingestion_error"  # type: ignore[attr-defined]
+    record.path = "/api/v1/documents/upload"  # type: ignore[attr-defined]
+
+    output = ConsoleFormatter().format(record)
+
+    assert "Request failed with a domain error" in output
+    assert "error_code=ingestion_error" in output
+    assert "path=/api/v1/documents/upload" in output
+
+
 def test_extra_fields_reach_the_json_output() -> None:
     """Context passed through `extra` must appear in the formatted line."""
     formatter = JSONFormatter()

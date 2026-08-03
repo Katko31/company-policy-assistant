@@ -60,14 +60,42 @@ class JSONFormatter(logging.Formatter):
         }
 
         # Any extra={...} passed to the logger is emitted as-is.
-        for key, value in record.__dict__.items():
-            if key not in _RESERVED_ATTRS and not key.startswith("_"):
-                payload[key] = value
+        payload.update(_extra_fields(record))
 
         if record.exc_info:
             payload["exception"] = self.formatException(record.exc_info)
 
         return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+def _extra_fields(record: logging.LogRecord) -> dict[str, Any]:
+    """Collect the context passed through `extra`."""
+    return {
+        key: value
+        for key, value in record.__dict__.items()
+        if key not in _RESERVED_ATTRS and not key.startswith("_")
+    }
+
+
+class ConsoleFormatter(logging.Formatter):
+    """Human-readable output that still carries the structured context.
+
+    A plain `logging.Formatter` prints only the message, silently dropping
+    everything passed through `extra` -- so the console format, which exists
+    precisely for local debugging, would hide the error code, the request path
+    and the failure detail. The fields are appended as `key=value` instead.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("%(asctime)s %(levelname)-8s %(name)s: %(message)s")
+
+    def format(self, record: logging.LogRecord) -> str:
+        base = super().format(record)
+        fields = _extra_fields(record)
+        if not fields:
+            return base
+        rendered = " ".join(f"{key}={value}" for key, value in fields.items())
+        return f"{base} | {rendered}"
 
 
 def setup_logging(settings: Settings) -> None:
@@ -77,7 +105,7 @@ def setup_logging(settings: Settings) -> None:
     if settings.log_format == "json":
         handler.setFormatter(JSONFormatter())
     else:
-        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-8s %(name)s: %(message)s"))
+        handler.setFormatter(ConsoleFormatter())
 
     root = logging.getLogger()
     root.handlers.clear()

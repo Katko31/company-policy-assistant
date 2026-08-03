@@ -47,8 +47,29 @@ make psql       # open a psql shell
 make reset-db   # drop the volume and rebuild the schema from scratch
 ```
 
-Run `make help` for the full list. Integration tests skip themselves when no
-database is reachable, so `make test` is safe without Docker running.
+Run `make help` for the full list.
+
+## Tests that skip
+
+Integration tests skip themselves when their dependency is unreachable, so
+`make test` stays usable without Docker. **A silent skip is a hazard**: the run
+stays green and the test count barely moves, so a suite that verifies nothing
+looks identical to one that passes. This already happened once — a hardcoded
+password in a fixture made every database test skip while `make check` still
+reported success.
+
+Three mechanisms keep it visible, and anything added later that can skip must
+use all three:
+
+1. `-ra` in `[tool.pytest.ini_options]` prints the reason for every skip.
+2. `pytest_report_header` in `tests/conftest.py` states dependency availability
+   before the run starts.
+3. `--require-db` turns skips into failures. `make test-integration` and
+   `make check-all` use it; CI should too.
+
+Never let a fixture pin credentials or connection details of its own — read them
+through `Settings()` exactly as the application does, or the tests drift away
+from the environment they are supposed to be testing.
 
 Always run commands through `uv run` (or `make`) so they use the project `.venv`.
 

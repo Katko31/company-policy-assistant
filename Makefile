@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install dev lint format typecheck test check env \
+.PHONY: help install dev lint format typecheck test test-integration check check-all env \
         up up-all down logs psql migrate migrate-down migration reset-db
 
 help:  ## Show available commands
@@ -72,7 +72,13 @@ format:  ## Format the code
 typecheck:  ## Check types
 	uv run mypy app consumer
 
-test:  ## Run the test suite
+test:  ## Run the test suite (integration tests skip without a database)
 	uv run pytest -v
 
+test-integration:  ## Run integration tests, FAILING if the database is unavailable
+	uv run pytest tests/integration --require-db -v
+
 check: lint typecheck test  ## Full check: style, types, tests
+
+check-all: lint typecheck  ## Full check that also requires a live database
+	uv run pytest --require-db -v

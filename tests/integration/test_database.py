@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.db.models import Document, DocumentChunk, DocumentStatus
 from app.db.session import check_database, create_engine, create_session_factory
+from tests.conftest import skip_or_fail_without_database
 
 pytestmark = pytest.mark.integration
 
@@ -35,13 +36,20 @@ def _settings() -> Settings:
 
 
 @pytest_asyncio.fixture
-async def session() -> AsyncIterator[AsyncSession]:
-    """Yield a session, skipping the test when the database is unreachable."""
+async def session(request: pytest.FixtureRequest) -> AsyncIterator[AsyncSession]:
+    """Yield a session, skipping the test when the database is unreachable.
+
+    With --require-db the skip becomes a failure instead, so a run that was
+    meant to exercise the database cannot silently pass without doing so.
+    """
     engine = create_engine(_settings())
 
     if not await check_database(engine):
         await engine.dispose()
-        pytest.skip("PostgreSQL is not available; run 'make up && make migrate'")
+        skip_or_fail_without_database(
+            request.config,
+            "PostgreSQL is not available; run 'make up && make migrate'",
+        )
 
     factory = create_session_factory(engine)
     async with factory() as db_session:

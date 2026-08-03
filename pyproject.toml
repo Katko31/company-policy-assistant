@@ -65,6 +65,13 @@ disallow_untyped_defs = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+addopts = [
+    # Always print the reason for every skipped, xfailed or errored test.
+    # Without this a skip is invisible in the summary and reads as a pass.
+    "-ra",
+    # Unknown markers become errors instead of silently doing nothing.
+    "--strict-markers",
+]
 markers = [
     "integration: requires a running PostgreSQL (make up && make migrate)",
 ]

@@ -204,21 +204,33 @@ verifiable state.
   semaphore, explicit timeouts, normalised errors), input/context/output
   guardrails, `PromptBuilder`, `POST /api/v1/chat`.
 
-- [ ] **Step 5 — Kinesis events**
+- [ ] **Step 5 — Asynchronous ingestion (Celery + Redis)**
+  Upload returns `202 Accepted` immediately; a Celery worker extracts, embeds
+  and stores. Brings the `DocumentStatus` states back to life — `PENDING`,
+  `PROCESSING`, `FAILED` return together with the code that produces them — and
+  adds a polling endpoint so a client can follow progress. Redis as broker and
+  result backend, both as Compose services.
+  Placed here on purpose: after the RAG pipeline works end to end, so the
+  project already does what it exists for; and before the Kinesis consumer and
+  the observability stack, so the two background processes appear next to each
+  other and step 8 instruments both in one pass rather than revisiting
+  telemetry later.
+
+- [ ] **Step 6 — Kinesis events**
   `EventPublisher` protocol, `aioboto3` producer, LocalStack in Compose,
   consumer process writing date-partitioned Parquet with `event_id`
   deduplication. Publishing failures must never fail a chat request.
 
-- [ ] **Step 6 — Polars analytics**
+- [ ] **Step 7 — Polars analytics**
   `pl.scan_parquet` aggregation (counts, success rate, average and p95 latency,
   token totals, retries, 429s, empty retrieval rate),
   `GET /api/v1/analytics/summary`.
 
-- [ ] **Step 7 — Observability**
+- [ ] **Step 8 — Observability**
   OpenTelemetry SDK and auto-instrumentation, manual spans, Prometheus metrics,
   Collector, Tempo, provisioned Grafana dashboard, optional LangSmith.
 
-- [ ] **Step 8 — Integration tests and documentation**
+- [ ] **Step 9 — Integration tests and documentation**
   End-to-end ingestion, pgvector retrieval, full chat pipeline with a mocked
   LLM, LocalStack publishing, analytics endpoint, final README.
 
@@ -230,10 +242,17 @@ verifiable state.
 | Fake embeddings | Hashing trick over tokens, not random vectors — lexical overlap yields meaningful cosine similarity, so vector search is actually exercised without Azure. |
 | Embedding size | 1536 for both providers, matching `text-embedding-3-small`, so the schema survives a provider switch. |
 | Secrets | `.env` + `.gitignore` + deny rules + `SecretStr`. SOPS/age only if the project moves to a shared repository. |
-| Scope | All six phases of the specification, split into eight verifiable steps. |
+| Scope | All six phases of the specification, split into nine verifiable steps. |
 | Git | Initialised on `main`. Commits only when the user asks. |
+| Async ingestion | Celery + Redis, added as step 5. The original specification banned both; its author revised that decision, so this is a deliberate change of scope rather than an oversight. The Kafka ban still stands — event streaming uses Kinesis. |
+| `DocumentStatus` | Narrowed to `READY` while ingestion is synchronous, because unreachable states invite checks that can never fire. `PENDING`, `PROCESSING` and `FAILED` return in step 5, together with the code that produces them. |
 
 ## Out of scope
 
-No frontend (Swagger UI is enough). Do not introduce Kafka, Celery, Redis,
-Kubernetes, or Spark — the specification rules them out explicitly.
+No frontend (Swagger UI is enough). Do not introduce Kafka, Kubernetes, or
+Spark — the specification rules them out explicitly.
+
+**Celery and Redis are an exception, added deliberately.** The original
+specification banned them, but its author revised that decision: asynchronous
+ingestion with Celery and Redis is now an explicit goal of the project, planned
+as step 5. Event streaming still uses Kinesis, not Kafka — that ban stands.

@@ -10,7 +10,7 @@ The purpose of the project is to work through the technologies involved —
 FastAPI, pgvector, Kinesis, Polars, OpenTelemetry — so the application stays
 small and runs locally, while following real production practices.
 
-## Status: step 3 of 8 — ingestion
+## Status: step 3 of 9 — ingestion
 
 | Step | Content | Status |
 |----|-----------|--------|
@@ -18,10 +18,11 @@ small and runs locally, while following real production practices.
 | 2 | PostgreSQL + pgvector, models, Alembic, Docker Compose | done |
 | 3 | Document upload, chunking, embeddings, vector search | done |
 | 4 | RAG pipeline, guardrails, prompt builder, LLM client | — |
-| 5 | Kinesis, LocalStack, consumer, Parquet | — |
-| 6 | Polars analytics | — |
-| 7 | OpenTelemetry, Prometheus, Tempo, Grafana, LangSmith | — |
-| 8 | Integration tests, documentation | — |
+| 5 | Asynchronous ingestion (Celery + Redis) | — |
+| 6 | Kinesis, LocalStack, consumer, Parquet | — |
+| 7 | Polars analytics | — |
+| 8 | OpenTelemetry, Prometheus, Tempo, Grafana, LangSmith | — |
+| 9 | Integration tests, documentation | — |
 
 ## Quick start
 

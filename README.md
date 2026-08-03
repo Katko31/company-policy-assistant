@@ -10,13 +10,13 @@ The purpose of the project is to work through the technologies involved —
 FastAPI, pgvector, Kinesis, Polars, OpenTelemetry — so the application stays
 small and runs locally, while following real production practices.
 
-## Status: step 2 of 8 — database
+## Status: step 3 of 8 — ingestion
 
 | Step | Content | Status |
 |----|-----------|--------|
 | 1 | Skeleton, configuration, logging, `/health`, secret protection | done |
 | 2 | PostgreSQL + pgvector, models, Alembic, Docker Compose | done |
-| 3 | Document upload, chunking, embeddings, vector search | — |
+| 3 | Document upload, chunking, embeddings, vector search | done |
 | 4 | RAG pipeline, guardrails, prompt builder, LLM client | — |
 | 5 | Kinesis, LocalStack, consumer, Parquet | — |
 | 6 | Polars analytics | — |
@@ -47,6 +47,38 @@ make help        # all available commands
 
 Integration tests skip themselves when no database is reachable, so `make test`
 works without Docker running.
+
+## Uploading documents
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/documents/upload \
+  -F "file=@sample_data/travel_policy.txt"
+
+curl -X POST http://127.0.0.1:8000/api/v1/documents/upload \
+  -F "file=@sample_data/policies.csv"
+
+curl http://127.0.0.1:8000/api/v1/documents
+```
+
+PDF, TXT and CSV are accepted. PDFs are chunked per page so citations can point
+at a page number; CSV rows become one chunk each, because a policy row is
+already a self-contained statement that length-based splitting would only break
+apart. CSV cleaning — dropping blank rows, removing duplicates, normalising
+column names — runs through the Polars lazy API, so the steps are compiled into
+one pass rather than materialising a frame per operation.
+
+### Embeddings without Azure
+
+With `LLM_PROVIDER=fake` embeddings are computed locally by a signed hashing
+trick: tokens are hashed to vector coordinates, weighted sub-linearly and
+normalised to unit length. This is not a stub returning noise — texts that share
+vocabulary genuinely land close together, so vector search can be developed and
+judged offline. It matches words rather than meaning, so synonyms are missed,
+but ranking is real.
+
+Because it measures lexical overlap, its scores are lower than a neural model's:
+a good match lands around 0.2–0.4. `SIMILARITY_THRESHOLD` defaults to 0.12 to
+suit that, and should be raised to roughly 0.3 when switching to Azure.
 
 ## Database
 

@@ -16,6 +16,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.db.session import get_session_from_factory
+from app.integrations.embeddings.base import EmbeddingClient
+from app.integrations.vector_store.pgvector_store import PgVectorStore
+from app.pipelines.ingestion_pipeline import IngestionPipeline
+from app.repositories.document_repository import DocumentRepository
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 """Application settings."""
@@ -40,3 +44,57 @@ async def get_db_session(request: Request) -> AsyncIterator[AsyncSession]:
 
 DbSessionDep = Annotated[AsyncSession, Depends(get_db_session)]
 """Request-scoped database session; commits on success, rolls back on error."""
+
+
+def get_embedding_client(request: Request) -> EmbeddingClient:
+    """Return the embedding client created during startup.
+
+    Built once in `lifespan`: the Azure implementation holds a connection pool,
+    and rebuilding it per request would add a TLS handshake to every call.
+    """
+    client: EmbeddingClient = request.app.state.embedding_client
+    return client
+
+
+EmbeddingClientDep = Annotated[EmbeddingClient, Depends(get_embedding_client)]
+"""Embedding provider, selected by configuration."""
+
+
+def get_vector_store(session: DbSessionDep) -> PgVectorStore:
+    """Build a vector store bound to the request's session.
+
+    Unlike the embedding client this is per-request, because it carries the
+    session and therefore the transaction.
+    """
+    return PgVectorStore(session)
+
+
+VectorStoreDep = Annotated[PgVectorStore, Depends(get_vector_store)]
+"""Vector store scoped to the current request."""
+
+
+def get_ingestion_pipeline(
+    session: DbSessionDep,
+    embedding_client: EmbeddingClientDep,
+    vector_store: VectorStoreDep,
+) -> IngestionPipeline:
+    """Assemble the ingestion pipeline for this request."""
+    return IngestionPipeline(
+        session=session,
+        embedding_client=embedding_client,
+        repository=DocumentRepository(session),
+        vector_store=vector_store,
+    )
+
+
+IngestionPipelineDep = Annotated[IngestionPipeline, Depends(get_ingestion_pipeline)]
+"""Ingestion pipeline wired to the request's session and the configured provider."""
+
+
+def get_document_repository(session: DbSessionDep) -> DocumentRepository:
+    """Build the document repository for this request."""
+    return DocumentRepository(session)
+
+
+DocumentRepositoryDep = Annotated[DocumentRepository, Depends(get_document_repository)]
+"""Document repository scoped to the current request."""

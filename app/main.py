@@ -14,11 +14,12 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.api.routes import health
+from app.api.routes import documents, health
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import get_logger, setup_logging
 from app.db.session import create_engine, create_session_factory, dispose_engine
+from app.integrations.embeddings.factory import create_embedding_client
 
 logger = get_logger(__name__)
 
@@ -48,6 +49,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.settings = settings
     app.state.db_engine = engine
     app.state.db_session_factory = create_session_factory(engine)
+
+    # Built once: the Azure implementation holds a connection pool, and a
+    # missing credential surfaces here at startup rather than on first upload.
+    app.state.embedding_client = create_embedding_client(settings)
 
     yield
 
@@ -79,6 +84,7 @@ def create_app() -> FastAPI:
 
     register_exception_handlers(app)
     app.include_router(health.router)
+    app.include_router(documents.router)
 
     return app
 

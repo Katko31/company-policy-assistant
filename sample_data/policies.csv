@@ -1,0 +1,13 @@
+Category,Rule,Limit,Approval Required,Notes
+accommodation,Hotel booking in Paris London or Zurich,220 EUR per night,Manager approval above limit,Approval must be obtained before the stay
+accommodation,Hotel booking in other European cities,160 EUR per night,Manager approval above limit,
+flights,Economy class for journeys under six hours,No additional cost,No,Mandatory for short journeys
+flights,Premium economy for journeys of six hours or more,No additional cost,No,
+flights,Business class,Any,Director approval,Not granted for internal meetings
+ground transport,Taxi or ride-hailing to and from airports,Actual cost,No,Also permitted for travel after 22:00
+ground transport,Car rental,Compact category only,Manager approval,
+meals,Daily meal allowance in Europe,40 EUR per day,No,Alcoholic drinks are not reimbursed
+meals,Daily meal allowance outside Europe,60 EUR per day,No,
+meals,Daily meal allowance in Europe,40 EUR per day,No,Alcoholic drinks are not reimbursed
+expenses,Receipt required for expenses above threshold,25 EUR,No,Applies to every expense category
+expenses,Claim submission deadline,30 days after trip,No,Claims after 90 days are not reimbursed

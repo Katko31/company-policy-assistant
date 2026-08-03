@@ -104,7 +104,13 @@ class Settings(BaseSettings):
 
     # --- Retrieval ---
     retrieval_top_k: int = Field(default=4, gt=0)
-    similarity_threshold: float = Field(default=0.3, ge=0.0, le=1.0)
+    # Tuned for the fake embedder, which measures lexical overlap and so scores
+    # a genuine match around 0.2-0.4 -- far below a neural model, where 0.3
+    # would be a reasonable floor. Keeping the neural default here would reject
+    # every retrieved chunk and make the assistant answer "insufficient
+    # information" to everything, which looks like a pipeline bug rather than a
+    # threshold that is set too high. Raise this when switching to Azure.
+    similarity_threshold: float = Field(default=0.12, ge=0.0, le=1.0)
     max_context_chars: int = Field(default=8000, gt=0)
 
     # --- Guardrails ---

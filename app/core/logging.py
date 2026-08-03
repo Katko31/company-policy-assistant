@@ -11,6 +11,7 @@ stage another library would add nothing, and stdlib is easier to follow.
 import json
 import logging
 import sys
+from collections.abc import MutableMapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -91,6 +92,31 @@ def setup_logging(settings: Settings) -> None:
         uvicorn_logger.propagate = True
 
 
-def get_logger(name: str) -> logging.Logger:
+class _SafeExtraAdapter(logging.LoggerAdapter[logging.Logger]):
+    """Keeps `extra` fields from colliding with LogRecord's own attributes.
+
+    The standard library raises KeyError when `extra` contains a reserved name
+    such as `filename`, `module` or `name` -- and because that happens inside
+    the logging call, it propagates into whatever code was logging and fails the
+    request. A log line must never be able to do that: logging is diagnostics,
+    not business logic.
+
+    Colliding keys are prefixed rather than dropped, so the information survives
+    and the collision is visible in the output instead of silently disappearing.
+    """
+
+    def process(
+        self, msg: str, kwargs: MutableMapping[str, Any]
+    ) -> tuple[str, MutableMapping[str, Any]]:
+        extra = kwargs.get("extra")
+        if extra:
+            kwargs["extra"] = {
+                (f"ctx_{key}" if key in _RESERVED_ATTRS else key): value
+                for key, value in extra.items()
+            }
+        return msg, kwargs
+
+
+def get_logger(name: str) -> _SafeExtraAdapter:
     """Return a logger for the given module."""
-    return logging.getLogger(name)
+    return _SafeExtraAdapter(logging.getLogger(name), {})

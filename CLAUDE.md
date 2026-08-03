@@ -72,6 +72,26 @@ These are easy to break silently, so they are stated rather than implied.
   in `.env` does not take effect. Missing variables must fail loudly instead.
 - When real retrieval arrives, revisit HNSW `ef_search` (default 40). It bounds
   recall, and the default is low for anything beyond a small `top_k`.
+- **Order by cosine *distance*, never by a similarity expression.** The HNSW
+  index is built on distance; ordering by `1 - distance` prevents the planner
+  from using it and silently turns every search into a sequential scan.
+  `PgVectorStore.search` converts to similarity only after retrieval.
+
+## Retrieval conventions
+
+- **`SIMILARITY_THRESHOLD` is provider-specific.** The fake embedder compares
+  vocabulary, so a genuine match scores about 0.2-0.4, whereas a neural model
+  would score far higher. The default is 0.12 for that reason; switching to
+  Azure means raising it to roughly 0.3. Leaving a neural-scale threshold in
+  place with the fake provider rejects every chunk and makes the assistant
+  answer "insufficient information" to everything — which reads as a broken
+  pipeline rather than a misconfigured number.
+- **Logging must never fail a request.** `extra={...}` keys that collide with
+  `LogRecord` attributes (`filename`, `module`, `name`, …) raise `KeyError`
+  inside the logging call and propagate to the caller; this turned a document
+  upload into a 500. `get_logger` returns an adapter that renames colliding keys
+  with a `ctx_` prefix, and `tests/unit/test_logging.py` pins the behaviour.
+  Still avoid reserved names when writing the call.
 
 ## Tests that skip
 
@@ -149,10 +169,16 @@ verifiable state.
   applies and rolls back cleanly, autogenerate reports no drift, cosine search
   ranks correctly, cascade delete works, ruff and mypy clean.*
 
-- [ ] **Step 3 — Document ingestion**
-  `EmbeddingClient` protocol, fake embedder (hashing trick), Azure embedder,
-  `pgvector` store, chunking, PDF/TXT extraction, CSV via Polars lazy API,
-  `POST /api/v1/documents/upload`, sample data.
+- [x] **Step 3 — Document ingestion**
+  `EmbeddingClient` protocol with a fake (signed hashing trick, BLAKE2b for
+  cross-process determinism) and an Azure adapter; `VectorStore` protocol with a
+  pgvector implementation doing batched inserts; paragraph-first chunking with
+  overlap; PDF extraction preserving page numbers; CSV cleaning through the
+  Polars lazy API; `POST /api/v1/documents/upload`, `GET /api/v1/documents`;
+  sample policy data.
+  *Verified: 71 tests pass, both sample files ingest over HTTP (TXT to 4 chunks,
+  CSV to 11 of 12 rows after deduplication), and retrieval ranks the right
+  category first for hotel, flight and meal questions.*
 
 - [ ] **Step 4 — RAG pipeline**
   `LLMClient` protocol, fake and Azure clients (Tenacity retries, jitter,

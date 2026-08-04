@@ -42,7 +42,8 @@ async def chat(request: ChatRequest, service: RagServiceDep) -> ChatResponse:
         sources=[
             Source(
                 document=passage.document_filename,
-                chunk_id=passage.source_id,
+                chunk_id=passage.chunk_id,
+                context_ref=passage.source_id,
                 page=passage.page,
                 similarity=round(passage.similarity, 4),
             )

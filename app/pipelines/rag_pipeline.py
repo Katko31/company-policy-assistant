@@ -8,13 +8,29 @@ ungrounded answer must produce an honest "I don't know", never a plausible
 invention. For a policy assistant a confident wrong answer is the worst possible
 output -- worse than an error, because nobody investigates it.
 
-As in ingestion, no database transaction is held across the model call. The
-conversation is persisted after generation completes, in a short write.
+No database transaction is held across the model call, but achieving that takes
+more care than in ingestion. There the fix was ordering -- all remote work
+first, then a short write. Here retrieval *must* precede the model, so the
+request necessarily touches the database on both sides of it.
+
+The shape is therefore three phases rather than two:
+
+    short read transaction -> commit -> model call (no transaction)
+    -> short write transaction
+
+The commit after retrieval is the load-bearing line. Without it the SELECT's
+transaction stays open through the whole generation -- `idle in transaction`
+for seconds, or tens of seconds under retries -- which trips the
+`idle_in_transaction_session_timeout` from step 2 and holds one of fifteen
+pooled connections while the database does nothing. Fifteen concurrent chats
+would then exhaust the pool against a completely idle database.
 """
 
 import time
 import uuid
 from dataclasses import dataclass, field
+
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.logging import get_logger
@@ -73,12 +89,18 @@ class RagPipeline:
         embedding_client: EmbeddingClient,
         llm_client: LLMClient,
         vector_store: VectorStore,
+        session: AsyncSession | None = None,
         prompt_builder: PromptBuilder | None = None,
     ) -> None:
         self._settings = settings
         self._embeddings = embedding_client
         self._llm = llm_client
         self._store = vector_store
+        # Needed only to end the read transaction before the model call. The
+        # pipeline performs no writes of its own; persistence belongs to
+        # RagService. Optional so tests can drive the pipeline with a stub
+        # store and no database at all.
+        self._session = session
         self._prompts = prompt_builder or PromptBuilder()
 
     async def answer(
@@ -110,6 +132,14 @@ class RagPipeline:
             # not honour the argument.
             min_similarity=self._settings.similarity_threshold,
         )
+
+        # End the read transaction before any network work. A SELECT opens one
+        # implicitly, and leaving it open across the model call is precisely the
+        # failure this pipeline's docstring describes. Committing a read-only
+        # transaction costs one round trip and returns the connection to the
+        # pool; the write below simply starts a new one.
+        if self._session is not None:
+            await self._session.commit()
 
         context = build_context(
             chunks,

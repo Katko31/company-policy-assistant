@@ -35,6 +35,7 @@ def _chunk(text: str, similarity: float, index: int = 0) -> RetrievedChunk:
 def _passage(source_id: str = "chunk-1") -> ContextPassage:
     return ContextPassage(
         source_id=source_id,
+        chunk_id=uuid.uuid4(),
         text="Hotel bookings are limited to 220 EUR per night.",
         document_filename="travel_policy.txt",
         page=None,

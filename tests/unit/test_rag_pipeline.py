@@ -18,6 +18,7 @@ from app.prompts.answer_prompt import PromptBuilder
 def _passage(source_id: str, text: str, page: int | None = None) -> ContextPassage:
     return ContextPassage(
         source_id=source_id,
+        chunk_id=uuid.uuid4(),
         text=text,
         document_filename="travel_policy.txt",
         page=page,

@@ -79,13 +79,23 @@ These are easy to break silently, so they are stated rather than implied.
 
 ## Transaction conventions
 
-- **Never hold a transaction across a network call.** Slow remote work
-  (embedding, LLM calls) must complete *before* the first write. A flush opens a
-  transaction, and the connection then sits `idle in transaction` until commit --
-  which trips `idle_in_transaction_session_timeout` and holds one of fifteen
-  pooled connections while doing nothing. `IngestionPipeline` is ordered this
-  way deliberately: extract and embed first, then a short write transaction.
-  `test_no_database_work_precedes_embedding` enforces it.
+- **Never hold a transaction across a network call.** A flush *or a SELECT*
+  opens one, and the connection then sits `idle in transaction` until commit --
+  tripping `idle_in_transaction_session_timeout` and holding one of fifteen
+  pooled connections while doing nothing.
+  - In ingestion the fix is ordering: extract and embed first, then a short
+    write. `test_no_database_work_precedes_embedding` enforces it.
+  - In chat, retrieval *must* precede the model, so ordering is not enough. The
+    shape is read transaction → **commit** → model call → write transaction, and
+    the commit after retrieval is the load-bearing line.
+    `test_no_transaction_is_held_across_the_model_call` enforces it against a
+    real database, because stubs cannot observe connection state — the fake
+    model answers instantly, so the window is zero and the defect is invisible.
+    That is precisely how it survived the first round of step 4 tests.
+- **Retry must wrap raw vendor exceptions, never normalised ones.**
+  `is_retryable` classifies SDK error types; hand it a domain exception and every
+  failure is judged non-retryable — retries present in the code and silently
+  never firing. Normalise *outside* the retry block, as both Azure clients do.
 - **A failed request writes nothing.** The request transaction is rolled back
   whole when an error propagates, so any "record the failure" row written in the
   same session disappears with it. Recording failures requires a separately
@@ -308,6 +318,21 @@ verifiable state.
 | Git | Initialised on `main`. Commits only when the user asks. |
 | Async ingestion | Celery + Redis, added as step 5. The original specification banned both; its author revised that decision, so this is a deliberate change of scope rather than an oversight. The Kafka ban still stands — event streaming uses Kinesis. |
 | `DocumentStatus` | Narrowed to `READY` while ingestion is synchronous, because unreachable states invite checks that can never fire. `PENDING`, `PROCESSING` and `FAILED` return in step 5, together with the code that produces them. |
+
+## Known limitations, accepted deliberately
+
+- **`/chat` has no authentication and no per-caller quota.** The semaphore
+  bounds concurrency against the provider, not spend: anyone who can reach the
+  port can run up an Azure bill. Acceptable for a local learning project bound
+  to localhost; it would be the first thing to fix before exposing it anywhere.
+- **Retries, timeouts and the semaphore are three interacting limits.** With
+  `llm_max_retries=3` and backoff capped at 8 s, one request can occupy a
+  semaphore slot for far longer than `llm_request_timeout_seconds` suggests.
+  There is no overall per-request budget yet. Tune them together, and treat a
+  raised retry count as a concurrency change too.
+- **429 backoff ignores `Retry-After`.** The provider often states how long to
+  wait; pure exponential jitter can retry sooner and be rejected again. Worth
+  honouring the header when this path sees real load.
 
 ## Out of scope
 

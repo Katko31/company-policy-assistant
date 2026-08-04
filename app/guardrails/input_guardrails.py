@@ -48,9 +48,6 @@ class InputCheckResult:
     question: str
     """Normalised text, safe to embed and to place in the prompt."""
 
-    injection_suspected: bool
-    """Whether a suspicious pattern matched. Recorded for analytics."""
-
 
 def check_question(question: str, *, max_length: int) -> InputCheckResult:
     """Validate and normalise a user question.
@@ -80,4 +77,4 @@ def check_question(question: str, *, max_length: int) -> InputCheckResult:
                 detail=f"injection pattern matched: {pattern.pattern[:40]}",
             )
 
-    return InputCheckResult(question=cleaned, injection_suspected=False)
+    return InputCheckResult(question=cleaned)

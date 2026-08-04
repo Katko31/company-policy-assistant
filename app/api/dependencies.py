@@ -118,6 +118,9 @@ def get_rag_service(
         embedding_client=embedding_client,
         llm_client=llm_client,
         vector_store=vector_store,
+        # Passed so the pipeline can close the read transaction before calling
+        # the model; it performs no writes itself.
+        session=session,
     )
     return RagService(
         pipeline=pipeline,

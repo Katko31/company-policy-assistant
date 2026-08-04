@@ -5,11 +5,12 @@ configuration change and nothing else. The client is built once and reused: it
 holds a connection pool, and creating one per request would defeat pooling and
 add a TLS handshake to every call.
 
-Retry policy is deliberately absent here. It arrives in step 4 together with the
-chat client, because classifying which failures are worth retrying (429 and
-transient network errors) versus which must fail immediately (authentication,
-validation) is one decision that both clients should share rather than each
-implementing its own version.
+Retries use the same classification as the chat client (`integrations.retry`),
+because "is this worth retrying" is one decision. That matters most on the chat
+path: `embed_query` runs *before* the model, so a transient 429 here would fail
+the whole request without a single retry, while the identical 429 from the model
+itself would be retried. That asymmetry is exactly the kind of thing nobody
+notices until it happens under load.
 """
 
 import asyncio
@@ -20,8 +21,15 @@ from openai import (
     APITimeoutError,
     AsyncAzureOpenAI,
     AuthenticationError,
+    PermissionDeniedError,
     RateLimitError,
     omit,
+)
+from tenacity import (
+    AsyncRetrying,
+    retry_if_exception,
+    stop_after_attempt,
+    wait_exponential_jitter,
 )
 
 from app.core.config import Settings
@@ -33,6 +41,7 @@ from app.core.exceptions import (
     LLMTimeoutError,
 )
 from app.core.logging import get_logger
+from app.integrations.retry import is_retryable
 
 logger = get_logger(__name__)
 
@@ -70,6 +79,7 @@ class AzureEmbeddingClient:
         self._deployment = deployment
         self._dimensions = settings.embedding_dimensions
         self._send_dimensions = settings.azure_embedding_send_dimensions
+        self._max_retries = settings.llm_max_retries
         self._client = AsyncAzureOpenAI(
             azure_endpoint=endpoint,
             api_key=api_key,
@@ -106,7 +116,30 @@ class AzureEmbeddingClient:
         return vectors[0]
 
     async def _embed_batch(self, texts: list[str]) -> list[list[float]]:
-        """Call the API once and normalise any failure into a domain error."""
+        """Call the API, retrying transient failures, then normalise errors.
+
+        Order matters here and is easy to get backwards: retrying must wrap the
+        *raw* SDK exceptions, because `is_retryable` classifies those. Wrapping
+        the normalised ones instead would hand it a domain error it does not
+        recognise, and every failure would be judged non-retryable -- retries
+        configured, present in the code, and silently never firing.
+        """
+        try:
+            async for attempt in AsyncRetrying(
+                stop=stop_after_attempt(self._max_retries + 1),
+                wait=wait_exponential_jitter(initial=0.5, max=8.0, jitter=0.5),
+                retry=retry_if_exception(is_retryable),
+                reraise=True,
+            ):
+                with attempt:
+                    vectors = await self._embed_once(texts)
+        except Exception as exc:
+            raise self._normalise(exc) from exc
+
+        return vectors
+
+    async def _embed_once(self, texts: list[str]) -> list[list[float]]:
+        """One attempt against the provider, raising raw SDK errors."""
         # Asking for an explicit width lets text-embedding-3-large be used at
         # all: at its native 3072 it exceeds pgvector's 2000-dimension limit for
         # HNSW indexes, so the vectors could be stored but never indexed.
@@ -115,35 +148,12 @@ class AzureEmbeddingClient:
         # opposed to sending null -- which ada-002 would reject.
         dimensions = self._dimensions if self._send_dimensions else omit
 
-        try:
-            async with self._semaphore:
-                response = await self._client.embeddings.create(
-                    model=self._deployment,
-                    input=texts,
-                    dimensions=dimensions,
-                )
-        except AuthenticationError as exc:
-            # Never retried and never surfaced verbatim: the message can echo
-            # back part of the key or the endpoint.
-            raise LLMAuthenticationError(
-                "Embedding provider rejected the credentials",
-                detail=type(exc).__name__,
-            ) from exc
-        except RateLimitError as exc:
-            raise LLMRateLimitError(
-                "Embedding provider is rate limiting requests",
-                detail=type(exc).__name__,
-            ) from exc
-        except APITimeoutError as exc:
-            raise LLMTimeoutError(
-                "Embedding request timed out",
-                detail=type(exc).__name__,
-            ) from exc
-        except (APIConnectionError, APIStatusError) as exc:
-            raise LLMError(
-                "Embedding provider is unavailable",
-                detail=f"{type(exc).__name__}: {getattr(exc, 'status_code', 'n/a')}",
-            ) from exc
+        async with self._semaphore:
+            response = await self._client.embeddings.create(
+                model=self._deployment,
+                input=texts,
+                dimensions=dimensions,
+            )
 
         # Ordering is not guaranteed by the API contract, so sort by index
         # rather than trusting the response order: silently misaligned vectors
@@ -158,3 +168,33 @@ class AzureEmbeddingClient:
                     detail=f"expected {self._dimensions}, got {len(vector)}",
                 )
         return vectors
+
+    def _normalise(self, error: Exception) -> Exception:
+        """Translate a vendor failure into a domain exception.
+
+        Domain errors raised by the size check pass through unchanged: they are
+        already ours, and re-wrapping would bury the specific message.
+        """
+        if isinstance(error, LLMError):
+            return error
+
+        detail = type(error).__name__
+
+        if isinstance(error, AuthenticationError | PermissionDeniedError):
+            # Never surfaced verbatim: vendor text can echo back part of the
+            # key or the endpoint.
+            return LLMAuthenticationError(
+                "Embedding provider rejected the credentials",
+                detail=f"{detail}: check the key and the resource network rules",
+            )
+        if isinstance(error, RateLimitError):
+            return LLMRateLimitError("Embedding provider is rate limiting requests", detail=detail)
+        if isinstance(error, APITimeoutError):
+            return LLMTimeoutError("Embedding request timed out", detail=detail)
+        if isinstance(error, APIConnectionError | APIStatusError):
+            return LLMError(
+                "Embedding provider is unavailable",
+                detail=f"{detail}: status={getattr(error, 'status_code', 'n/a')}",
+            )
+
+        return LLMError("The embedding call failed", detail=detail)

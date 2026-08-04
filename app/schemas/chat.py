@@ -24,7 +24,16 @@ class Source(BaseModel):
     """A passage the answer relies on."""
 
     document: str = Field(description="File the passage came from")
-    chunk_id: str = Field(description="Identifier of the cited passage")
+    chunk_id: uuid.UUID = Field(
+        description="Stable identifier of the passage, usable across requests"
+    )
+    context_ref: str = Field(
+        description=(
+            "Label the model cited within this request, such as 'chunk-1'. "
+            "Positional and not stable between requests; use chunk_id to refer "
+            "to the passage itself."
+        )
+    )
     page: int | None = Field(default=None, description="Page, when the format has pages")
     similarity: float = Field(description="Cosine similarity to the question")
 

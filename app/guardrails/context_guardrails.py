@@ -20,6 +20,7 @@ irrelevant passage invites the model to answer from it.
 """
 
 import re
+import uuid
 from dataclasses import dataclass
 
 from app.core.logging import get_logger
@@ -36,7 +37,15 @@ class ContextPassage:
     """A passage cleared for inclusion in the prompt."""
 
     source_id: str
-    """Identifier the model must cite, and which is validated on the way out."""
+    """Positional label the model cites, unique within this request only.
+
+    Deliberately short ("chunk-1") because it goes into the prompt, where a
+    UUID would waste tokens and invite transcription errors. It is not a
+    durable reference -- `chunk_id` is.
+    """
+
+    chunk_id: uuid.UUID
+    """Database identifier of the passage. Stable across requests."""
 
     text: str
     document_filename: str
@@ -99,6 +108,7 @@ def build_context(
         passages.append(
             ContextPassage(
                 source_id=f"chunk-{index + 1}",
+                chunk_id=chunk.chunk_id,
                 text=text,
                 document_filename=chunk.document_filename,
                 page=chunk.page,

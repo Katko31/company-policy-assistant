@@ -17,9 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from app.core.config import Settings, get_settings
 from app.db.session import get_session_from_factory
 from app.integrations.embeddings.base import EmbeddingClient
+from app.integrations.llm.base import LLMClient
 from app.integrations.vector_store.pgvector_store import PgVectorStore
 from app.pipelines.ingestion_pipeline import IngestionPipeline
+from app.pipelines.rag_pipeline import RagPipeline
+from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.document_repository import DocumentRepository
+from app.services.rag_service import RagService
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 """Application settings."""
@@ -89,6 +93,40 @@ def get_ingestion_pipeline(
 
 IngestionPipelineDep = Annotated[IngestionPipeline, Depends(get_ingestion_pipeline)]
 """Ingestion pipeline wired to the request's session and the configured provider."""
+
+
+def get_llm_client(request: Request) -> LLMClient:
+    """Return the chat client created during startup."""
+    client: LLMClient = request.app.state.llm_client
+    return client
+
+
+LLMClientDep = Annotated[LLMClient, Depends(get_llm_client)]
+"""Chat provider, selected by configuration."""
+
+
+def get_rag_service(
+    settings: SettingsDep,
+    session: DbSessionDep,
+    embedding_client: EmbeddingClientDep,
+    llm_client: LLMClientDep,
+    vector_store: VectorStoreDep,
+) -> RagService:
+    """Assemble the RAG service for this request."""
+    pipeline = RagPipeline(
+        settings=settings,
+        embedding_client=embedding_client,
+        llm_client=llm_client,
+        vector_store=vector_store,
+    )
+    return RagService(
+        pipeline=pipeline,
+        conversations=ConversationRepository(session),
+    )
+
+
+RagServiceDep = Annotated[RagService, Depends(get_rag_service)]
+"""RAG service wired to the request's session and the configured providers."""
 
 
 def get_document_repository(session: DbSessionDep) -> DocumentRepository:

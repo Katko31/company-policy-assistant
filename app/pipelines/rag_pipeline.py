@@ -1,0 +1,190 @@
+"""The retrieval-augmented generation pipeline.
+
+    input guardrails -> embed question -> vector search -> context guardrails
+    -> prompt -> LLM -> output guardrails -> answer with citations
+
+Each stage can end the request. That is the design: an empty retrieval or an
+ungrounded answer must produce an honest "I don't know", never a plausible
+invention. For a policy assistant a confident wrong answer is the worst possible
+output -- worse than an error, because nobody investigates it.
+
+As in ingestion, no database transaction is held across the model call. The
+conversation is persisted after generation completes, in a short write.
+"""
+
+import time
+import uuid
+from dataclasses import dataclass, field
+
+from app.core.config import Settings
+from app.core.logging import get_logger
+from app.guardrails.context_guardrails import ContextPassage, build_context
+from app.guardrails.input_guardrails import check_question
+from app.guardrails.output_guardrails import validate_answer
+from app.integrations.embeddings.base import EmbeddingClient
+from app.integrations.llm.base import LLMClient
+from app.integrations.vector_store.base import VectorStore
+from app.prompts.answer_prompt import PromptBuilder
+
+logger = get_logger(__name__)
+
+# Enough for a policy answer with its conditions; low enough that a model
+# looping on itself is cut off rather than billed for.
+MAX_ANSWER_TOKENS = 700
+
+
+@dataclass(frozen=True, slots=True)
+class RagResult:
+    """The outcome of one question, including what it took to produce."""
+
+    answer: str
+    passages: list[ContextPassage]
+    sufficient_context: bool
+    conversation_id: uuid.UUID
+    request_id: uuid.UUID
+
+    model: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    retrieved_count: int = 0
+    latency_ms: int = 0
+    llm_latency_ms: int = 0
+    retry_count: int = 0
+    invented_sources: list[str] = field(default_factory=list)
+
+    @property
+    def empty_retrieval(self) -> bool:
+        """Nothing survived the similarity threshold.
+
+        Tracked separately from `sufficient_context`: this one means retrieval
+        found nothing, which points at the index or the threshold, while the
+        other can also mean the model judged the passages unhelpful.
+        """
+        return self.retrieved_count == 0
+
+
+class RagPipeline:
+    """Answers questions from indexed policy documents."""
+
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        embedding_client: EmbeddingClient,
+        llm_client: LLMClient,
+        vector_store: VectorStore,
+        prompt_builder: PromptBuilder | None = None,
+    ) -> None:
+        self._settings = settings
+        self._embeddings = embedding_client
+        self._llm = llm_client
+        self._store = vector_store
+        self._prompts = prompt_builder or PromptBuilder()
+
+    async def answer(
+        self,
+        question: str,
+        *,
+        conversation_id: uuid.UUID | None = None,
+    ) -> RagResult:
+        """Answer one question.
+
+        Raises:
+            GuardrailViolation: The question was rejected before any work.
+            LLMError: The model could not be reached.
+        """
+        started = time.perf_counter()
+        request_id = uuid.uuid4()
+        conversation = conversation_id or uuid.uuid4()
+
+        checked = check_question(question, max_length=self._settings.max_question_length)
+
+        query_vector = await self._embeddings.embed_query(checked.question)
+
+        chunks = await self._store.search(
+            query_vector,
+            limit=self._settings.retrieval_top_k,
+            # The floor is applied here rather than after retrieval so the
+            # database returns less data, but the context guardrail re-checks
+            # it: the store is an interface, and another implementation might
+            # not honour the argument.
+            min_similarity=self._settings.similarity_threshold,
+        )
+
+        context = build_context(
+            chunks,
+            min_similarity=self._settings.similarity_threshold,
+            max_chars=self._settings.max_context_chars,
+        )
+
+        if context.is_empty:
+            # No model call at all: there is nothing to ground an answer in, so
+            # asking would only invite an invention and cost money.
+            logger.info(
+                "Empty retrieval; skipping generation",
+                extra={
+                    "request_id": str(request_id),
+                    "rag_rejected_by_threshold": context.rejected_by_threshold,
+                },
+            )
+            validated = validate_answer("", [], context_was_empty=True)
+            return RagResult(
+                answer=validated.answer,
+                passages=[],
+                sufficient_context=False,
+                conversation_id=conversation,
+                request_id=request_id,
+                model=self._llm.model_name,
+                retrieved_count=0,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+            )
+
+        messages = self._prompts.build(checked.question, context.passages)
+
+        response = await self._llm.generate(
+            messages,
+            temperature=0.0,
+            max_output_tokens=MAX_ANSWER_TOKENS,
+            json_mode=True,
+        )
+
+        if response.was_truncated:
+            # Worth naming: a truncated reply is usually invalid JSON, and
+            # "could not be parsed" would point at the wrong cause.
+            logger.warning(
+                "Model output was truncated by the token limit",
+                extra={"request_id": str(request_id)},
+            )
+
+        validated = validate_answer(response.text, context.passages, context_was_empty=False)
+
+        total_ms = int((time.perf_counter() - started) * 1000)
+        logger.info(
+            "RAG request completed",
+            extra={
+                "request_id": str(request_id),
+                "rag_retrieved_chunks": len(context.passages),
+                "rag_sufficient_context": validated.sufficient_context,
+                "rag_cited_sources": len(validated.cited_passages),
+                "llm_input_tokens": response.input_tokens,
+                "llm_output_tokens": response.output_tokens,
+                "llm_retry_count": response.retry_count,
+                "latency_ms": total_ms,
+            },
+        )
+
+        return RagResult(
+            answer=validated.answer,
+            passages=validated.cited_passages,
+            sufficient_context=validated.sufficient_context,
+            conversation_id=conversation,
+            request_id=request_id,
+            model=response.model,
+            input_tokens=response.input_tokens,
+            output_tokens=response.output_tokens,
+            retrieved_count=len(context.passages),
+            latency_ms=total_ms,
+            llm_latency_ms=response.latency_ms,
+            retry_count=response.retry_count,
+            invented_sources=validated.invented_sources,
+        )

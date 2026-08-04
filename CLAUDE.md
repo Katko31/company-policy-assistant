@@ -96,6 +96,31 @@ These are easy to break silently, so they are stated rather than implied.
   by a length check enforces nothing: the data is already in memory. See
   `_read_within_limit`.
 
+## RAG conventions
+
+- **The prompt instructs; the guardrails enforce.** Every rule in
+  `prompts/answer_prompt.py` is a request the model usually honours, never a
+  guarantee. Anything that must hold — citations resolve to supplied passages,
+  no policy claim without a source, no answer at all without context — is
+  checked in `guardrails/output_guardrails.py`. Do not move an enforcement
+  concern into the prompt.
+- **The model never decides whether something is allowed.** It reports what the
+  policy says; approval stays with a human or with deterministic code. This is
+  why the system prompt frames the task as reporting.
+- **Retrieved text is untrusted input.** A document can contain instructions,
+  and at the byte level they are indistinguishable from a rule. Passages are
+  marked as reference data, wrapped in explicit delimiters, and marker-like
+  sequences inside them are neutralised so a document cannot forge the end of
+  its own block.
+- **Empty retrieval must not reach the model.** With no context there is
+  nothing to ground an answer in, so calling anyway only invites an invention
+  and bills for a reply that has to be discarded.
+- **Injection patterns are a filter, not a boundary.** They stop casual probing
+  and nothing more; any phrase list can be paraphrased around. Keep them
+  narrow: `test_legitimate_questions_are_not_flagged` already caught
+  "can I disregard the 25 EUR receipt rule?" being blocked. A wrongly refused
+  employee is a worse failure than a question that reaches a constrained prompt.
+
 ## Retrieval conventions
 
 - **`SIMILARITY_THRESHOLD` is provider-specific, and measured rather than
@@ -219,10 +244,18 @@ verifiable state.
   CSV to 11 of 12 rows after deduplication), and retrieval ranks the right
   category first for hotel, flight and meal questions.*
 
-- [ ] **Step 4 — RAG pipeline**
-  `LLMClient` protocol, fake and Azure clients (Tenacity retries, jitter,
-  semaphore, explicit timeouts, normalised errors), input/context/output
-  guardrails, `PromptBuilder`, `POST /api/v1/chat`.
+- [x] **Step 4 — RAG pipeline**
+  `LLMClient` protocol with a fake (extractive, answers from the supplied
+  context) and an Azure client (Tenacity with jitter, shared retry
+  classification in `integrations/retry.py`, semaphore, explicit timeouts,
+  normalised errors); input, context and output guardrails; `PromptBuilder`
+  with templates separate from logic; `POST /api/v1/chat` with conversation
+  persistence.
+  *Verified: 158 tests pass; against the live gpt-4o-mini deployment the €240
+  hotel question returns the policy limit plus the approval it requires, with
+  two citations; an unrelated question returns 200 with
+  `sufficient_context: false` and no model call at all; two injection attempts
+  are rejected with 422.*
 
 - [ ] **Step 5 — Asynchronous ingestion (Celery + Redis)**
   Upload returns `202 Accepted` immediately; a Celery worker extracts, embeds

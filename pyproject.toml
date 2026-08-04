@@ -20,6 +20,7 @@ dependencies = [
     "python-multipart>=0.0.20",
     # Official async client, used only by the Azure adapter.
     "openai>=1.59",
+    "tenacity>=9.0",
 ]
 
 [dependency-groups]

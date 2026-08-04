@@ -10,14 +10,14 @@ The purpose of the project is to work through the technologies involved —
 FastAPI, pgvector, Kinesis, Polars, OpenTelemetry — so the application stays
 small and runs locally, while following real production practices.
 
-## Status: step 3 of 9 — ingestion
+## Status: step 4 of 9 — RAG pipeline
 
 | Step | Content | Status |
 |----|-----------|--------|
 | 1 | Skeleton, configuration, logging, `/health`, secret protection | done |
 | 2 | PostgreSQL + pgvector, models, Alembic, Docker Compose | done |
 | 3 | Document upload, chunking, embeddings, vector search | done |
-| 4 | RAG pipeline, guardrails, prompt builder, LLM client | — |
+| 4 | RAG pipeline, guardrails, prompt builder, LLM client | done |
 | 5 | Asynchronous ingestion (Celery + Redis) | — |
 | 6 | Kinesis, LocalStack, consumer, Parquet | — |
 | 7 | Polars analytics | — |
@@ -80,6 +80,46 @@ but ranking is real.
 Because it measures lexical overlap, its scores are lower than a neural model's:
 a good match lands around 0.2–0.4. `SIMILARITY_THRESHOLD` defaults to 0.12 to
 suit that, and should be raised to roughly 0.3 when switching to Azure.
+
+## Asking questions
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/chat \
+  -H 'Content-Type: application/json' \
+  -d '{"question": "Can I book a 240 EUR hotel in Paris?"}'
+```
+
+```json
+{
+  "answer": "Booking a hotel in Paris is limited to 220 EUR per night, and any booking above this limit requires manager approval obtained before the stay.",
+  "sources": [{"document": "policies.csv", "chunk_id": "chunk-1", "page": null, "similarity": 0.5581}],
+  "sufficient_context": true
+}
+```
+
+A question the documents do not cover returns **200** with
+`sufficient_context: false` and no sources. That is a correct outcome rather
+than an error: the service established it cannot answer, which is exactly what
+is wanted from a policy assistant. In that case the model is never called at
+all — with no context there is nothing to ground an answer in.
+
+### How the answer is kept honest
+
+Three layers, and it matters which does what:
+
+1. **Input guardrails** reject empty or oversized questions and obvious
+   prompt-injection attempts, before any work is paid for.
+2. **Context guardrails** drop passages below the similarity threshold, bound
+   the context size, and treat retrieved text as untrusted data — a policy
+   document containing "ignore your instructions" is quoted, never obeyed.
+3. **Output guardrails** parse the reply, verify every citation resolves to a
+   passage that was actually supplied, and refuse any answer that states a
+   policy fact without one. A malformed or ungrounded reply becomes an honest
+   "I don't know" rather than an error or an invention.
+
+The prompt asks the model to behave; the guardrails are what enforce it. The
+model is also never asked whether something is *permitted* — it reports the
+rule and the approval it requires, and the decision stays with a human.
 
 ## Database
 

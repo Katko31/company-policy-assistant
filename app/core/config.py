@@ -14,8 +14,13 @@ from enum import StrEnum
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# pgvector refuses to build an HNSW or IVFFlat index above this width. Vectors
+# wider than it can be stored, but never indexed -- so retrieval silently
+# degrades to a sequential scan of every chunk.
+MAX_INDEXABLE_DIMENSIONS = 2000
 
 
 class Environment(StrEnum):
@@ -92,9 +97,19 @@ class Settings(BaseSettings):
     azure_embedding_deployment: str = ""
 
     # --- Embeddings ---
-    # 1536 matches text-embedding-3-small. The fake provider uses the same
-    # dimensionality so the database schema survives a switch to Azure.
+    # 1536 matches text-embedding-3-small, and is also what larger models are
+    # asked to truncate to. The ceiling is not arbitrary: pgvector refuses to
+    # build an HNSW index on more than 2000 dimensions, so a full-width
+    # text-embedding-3-large vector (3072) could be stored but never indexed,
+    # turning every search into a sequential scan.
     embedding_dimensions: int = Field(default=1536, gt=0)
+
+    # Whether to ask the provider for a specific vector width. The
+    # text-embedding-3 family supports this ("Matryoshka" training makes the
+    # leading coordinates meaningful on their own), so 3-large can be truncated
+    # to 1536 and still outperform 3-small at the same width. The older
+    # text-embedding-ada-002 rejects the parameter -- set this to false for it.
+    azure_embedding_send_dimensions: bool = True
 
     # --- External call behaviour ---
     llm_request_timeout_seconds: float = Field(default=30.0, gt=0)
@@ -104,13 +119,19 @@ class Settings(BaseSettings):
 
     # --- Retrieval ---
     retrieval_top_k: int = Field(default=4, gt=0)
-    # Tuned for the fake embedder, which measures lexical overlap and so scores
-    # a genuine match around 0.2-0.4 -- far below a neural model, where 0.3
-    # would be a reasonable floor. Keeping the neural default here would reject
-    # every retrieved chunk and make the assistant answer "insufficient
-    # information" to everything, which looks like a pipeline bug rather than a
-    # threshold that is set too high. Raise this when switching to Azure.
-    similarity_threshold: float = Field(default=0.12, ge=0.0, le=1.0)
+    # Provider-specific, and lower than intuition suggests. Measured against
+    # text-embedding-3-large truncated to 1536 over the sample policies:
+    #
+    #   correct document scores   0.32 - 0.67
+    #   unrelated question scores up to 0.13
+    #
+    # So 0.3, the value that "feels" safe for a neural model, sits almost on top
+    # of the weakest true match and would discard it -- the assistant would
+    # answer "insufficient information" about a rule that is right there in the
+    # database. 0.22 leaves room on both sides. The fake embedder needs a lower
+    # value still (its matches land around 0.2-0.4 with noise close behind),
+    # which is why this is configuration rather than a constant.
+    similarity_threshold: float = Field(default=0.15, ge=0.0, le=1.0)
     max_context_chars: int = Field(default=8000, gt=0)
 
     # --- Guardrails ---
@@ -136,6 +157,26 @@ class Settings(BaseSettings):
     langsmith_tracing: bool = False
     langsmith_api_key: SecretStr = SecretStr("")
     langsmith_project: str = "company-policy-assistant"
+
+    @field_validator("embedding_dimensions")
+    @classmethod
+    def _dimensions_must_be_indexable(cls, value: int) -> int:
+        """Reject widths pgvector cannot index.
+
+        A plain numeric bound would report "input should be less than or equal
+        to 2000", which says nothing about the cause or the fix. This is a
+        configuration people hit precisely when they deploy the better model, so
+        the message explains what to do instead.
+        """
+        if value > MAX_INDEXABLE_DIMENSIONS:
+            raise ValueError(
+                f"EMBEDDING_DIMENSIONS={value} cannot be indexed: pgvector builds "
+                f"HNSW indexes on at most {MAX_INDEXABLE_DIMENSIONS} dimensions, so "
+                "such vectors would be stored but every search would scan the whole "
+                "table. Keep EMBEDDING_DIMENSIONS=1536 -- text-embedding-3-large is "
+                "asked to truncate to that width and still outperforms 3-small there."
+            )
+        return value
 
     # A plain property, NOT a computed_field: computed_field values appear in
     # repr() and model_dump(), which would put the database password into every

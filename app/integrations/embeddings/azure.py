@@ -21,6 +21,7 @@ from openai import (
     AsyncAzureOpenAI,
     AuthenticationError,
     RateLimitError,
+    omit,
 )
 
 from app.core.config import Settings
@@ -68,6 +69,7 @@ class AzureEmbeddingClient:
 
         self._deployment = deployment
         self._dimensions = settings.embedding_dimensions
+        self._send_dimensions = settings.azure_embedding_send_dimensions
         self._client = AsyncAzureOpenAI(
             azure_endpoint=endpoint,
             api_key=api_key,
@@ -105,11 +107,20 @@ class AzureEmbeddingClient:
 
     async def _embed_batch(self, texts: list[str]) -> list[list[float]]:
         """Call the API once and normalise any failure into a domain error."""
+        # Asking for an explicit width lets text-embedding-3-large be used at
+        # all: at its native 3072 it exceeds pgvector's 2000-dimension limit for
+        # HNSW indexes, so the vectors could be stored but never indexed.
+        # Truncated to 1536 it still scores better than 3-small at that width.
+        # `omit` is the SDK sentinel for leaving a parameter out entirely, as
+        # opposed to sending null -- which ada-002 would reject.
+        dimensions = self._dimensions if self._send_dimensions else omit
+
         try:
             async with self._semaphore:
                 response = await self._client.embeddings.create(
                     model=self._deployment,
                     input=texts,
+                    dimensions=dimensions,
                 )
         except AuthenticationError as exc:
             # Never retried and never surfaced verbatim: the message can echo

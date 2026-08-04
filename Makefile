@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install dev lint format typecheck test test-integration check check-all env require-env \
+.PHONY: help install dev lint format typecheck test test-integration check check-all check-provider env require-env \
         up up-all down logs psql migrate migrate-down migration reset-db
 
 help:  ## Show available commands
@@ -66,6 +66,9 @@ migration:  ## Generate a migration from model changes: make migration m="add x"
 
 dev:  ## Run the development server with auto-reload
 	uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+
+check-provider:  ## Verify the configured LLM provider works (never prints the key)
+	uv run python -m scripts.check_provider
 
 # --- Quality ---
 

@@ -11,9 +11,10 @@ import pytest
 import pytest_asyncio
 from fastapi.testclient import TestClient
 
+from app.api.dependencies import get_embedding_client
 from app.core.config import Settings
 from app.db.session import check_database, create_engine, create_session_factory
-from app.integrations.embeddings.factory import create_embedding_client
+from app.integrations.embeddings.fake import FakeEmbeddingClient
 from app.integrations.vector_store.pgvector_store import PgVectorStore
 from app.main import create_app
 from tests.conftest import skip_or_fail_without_database
@@ -38,6 +39,18 @@ flights,Economy class for short journeys,No extra cost
 """
 
 
+def _test_embedder() -> FakeEmbeddingClient:
+    """The embedder these tests use, regardless of how .env is configured.
+
+    Never the configured provider: with LLM_PROVIDER=azure the suite would call
+    the real service on every run, which the specification forbids and which
+    bills the developer for running tests. The fake embedder is deterministic
+    and offline, so retrieval assertions stay reproducible -- and the database,
+    which is what these tests exist to exercise, is still the real one.
+    """
+    return FakeEmbeddingClient(dimensions=Settings().embedding_dimensions)
+
+
 @pytest.fixture
 def client(request: pytest.FixtureRequest) -> Iterator[TestClient]:
     """An application client, skipping when the database is unavailable."""
@@ -54,7 +67,9 @@ def client(request: pytest.FixtureRequest) -> Iterator[TestClient]:
             "PostgreSQL is not available; run 'make up && make migrate'",
         )
 
-    with TestClient(create_app()) as test_client:
+    app = create_app()
+    app.dependency_overrides[get_embedding_client] = _test_embedder
+    with TestClient(app) as test_client:
         yield test_client
 
 
@@ -106,7 +121,7 @@ async def test_ingested_content_is_retrievable(client: TestClient, store: PgVect
     """
     _upload(client, "retrieval_check.txt", TRAVEL_POLICY, "text/plain")
 
-    embedder = create_embedding_client(Settings())
+    embedder = _test_embedder()
     query = await embedder.embed_query("Can I book a 240 EUR hotel in Paris?")
 
     hits = await store.search(query, limit=3, min_similarity=0.0)
@@ -123,7 +138,7 @@ async def test_search_respects_the_similarity_threshold(
     """A threshold of 1.0 admits nothing, since nothing is a perfect match."""
     _upload(client, "threshold_check.txt", TRAVEL_POLICY, "text/plain")
 
-    embedder = create_embedding_client(Settings())
+    embedder = _test_embedder()
     query = await embedder.embed_query("completely unrelated quantum astrophysics")
 
     assert await store.search(query, limit=5, min_similarity=1.0) == []

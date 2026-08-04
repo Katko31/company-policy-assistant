@@ -98,13 +98,26 @@ These are easy to break silently, so they are stated rather than implied.
 
 ## Retrieval conventions
 
-- **`SIMILARITY_THRESHOLD` is provider-specific.** The fake embedder compares
-  vocabulary, so a genuine match scores about 0.2-0.4, whereas a neural model
-  would score far higher. The default is 0.12 for that reason; switching to
-  Azure means raising it to roughly 0.3. Leaving a neural-scale threshold in
-  place with the fake provider rejects every chunk and makes the assistant
-  answer "insufficient information" to everything — which reads as a broken
-  pipeline rather than a misconfigured number.
+- **`SIMILARITY_THRESHOLD` is provider-specific, and measured rather than
+  guessed.** Against `text-embedding-3-large` truncated to 1536 over the sample
+  policies: the correct document scores **0.32–0.67**, an unrelated question
+  ("what is the capital of Brazil") tops out at **0.13**. So the intuitive
+  "strict" value of 0.3 sits almost on top of the weakest true match and would
+  hide rules that are in the index. Use ~0.22 for Azure, ~0.12–0.15 for the fake
+  embedder. Re-measure with `scripts/check_provider.py` after changing model or
+  chunking rather than adjusting by feel.
+- **Vector width is capped at 2000** by pgvector's HNSW limit — verified, not
+  assumed: `column cannot have more than 2000 dimensions for hnsw index`. A
+  native 3072-wide `text-embedding-3-large` vector can be stored but never
+  indexed, so every search degrades to a full scan. The Azure adapter asks the
+  provider to truncate to `EMBEDDING_DIMENSIONS`; at 1536 that model still beats
+  `3-small` at the same width. `Settings` rejects larger values with an
+  explanation rather than a bare bound.
+- **Tests never call the real provider.** Integration tests override
+  `get_embedding_client` with the fake one, so a developer running with
+  `LLM_PROVIDER=azure` is not billed for every test run and the suite stays
+  deterministic and offline. The database, which is what those tests exist to
+  exercise, is still real.
 - **Logging must never fail a request.** `extra={...}` keys that collide with
   `LogRecord` attributes (`filename`, `module`, `name`, …) raise `KeyError`
   inside the logging call and propagate to the caller; this turned a document

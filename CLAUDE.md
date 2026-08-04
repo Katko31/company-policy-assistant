@@ -34,10 +34,33 @@ Original specification: `description.odt`.
 - Long-lived resources (DB pool, HTTP clients) are created in `lifespan`,
   never at module import time.
 
+## Automated enforcement
+
+Rules written here are not self-executing — that is how the transaction rule was
+recorded after step 3 and broken again in step 4. Three mechanisms now run the
+checks instead of relying on memory:
+
+| Mechanism | What it does | Where |
+|---|---|---|
+| Git pre-commit hook | Runs the full `make check` and refuses the commit on failure. Reports loudly when integration tests skipped for lack of a database. | `.githooks/pre-commit`, activated by `make hooks` |
+| Claude `PreToolUse` hook | Blocks `git commit` when `core.hooksPath` is unset — a hook sitting unactivated in the repo is worse than none, since it looks like protection. | `.claude/settings.json` |
+| Claude `PostToolUse` hook | Runs `ruff format` and `ruff check --fix` on every edited `.py` file. | `.claude/settings.json` |
+| import-linter | Enforces the layer rules below as three `forbidden` contracts. | `[tool.importlinter]` in `pyproject.toml` |
+
+The Claude commit hook deliberately does **not** repeat the checks: two six-second
+runs per commit is the kind of friction that gets switched off. The git hook does
+the work; the Claude one only guarantees it is installed.
+
+**Any new mechanism must be proven by breaking something.** Each of these was
+verified by introducing a real failure — a broken assertion, an unset
+`hooksPath`, a forbidden `import openai` — and confirming it was caught. A check
+that has never fired is indistinguishable from one that does not work.
+
 ## Commands
 
 ```bash
-make install    # create .venv and install dependencies
+make install    # create .venv, install dependencies, activate git hooks
+make hooks      # activate git hooks on their own (needed once per clone)
 make env        # create .env from the template
 make up         # start PostgreSQL and wait until it is healthy
 make migrate    # apply migrations

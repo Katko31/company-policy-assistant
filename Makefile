@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install dev lint format typecheck test test-integration check check-all check-provider env require-env \
+.PHONY: help install hooks dev lint lint-imports format typecheck test test-integration check check-all check-provider env require-env \
         up up-all down logs psql migrate migrate-down migration reset-db
 
 help:  ## Show available commands
@@ -8,8 +8,13 @@ help:  ## Show available commands
 
 # --- Setup ---
 
-install:  ## Install dependencies into .venv
+install: hooks  ## Install dependencies into .venv and activate git hooks
 	uv sync
+
+hooks:  ## Activate the versioned git hooks in .githooks
+	@git config core.hooksPath .githooks
+	@chmod +x .githooks/*
+	@echo "git hooks active: $$(git config core.hooksPath)"
 
 env:  ## Create .env from the template (never overwrites an existing file)
 	@test -f .env && echo ".env already exists - left untouched" \
@@ -81,7 +86,10 @@ format:  ## Format the code
 	uv run ruff check --fix .
 
 typecheck:  ## Check types
-	uv run mypy app consumer
+	uv run mypy app scripts consumer
+
+lint-imports:  ## Check architectural boundaries between layers
+	uv run lint-imports
 
 test:  ## Run the test suite (integration tests skip without a database)
 	uv run pytest -v
@@ -89,7 +97,7 @@ test:  ## Run the test suite (integration tests skip without a database)
 test-integration:  ## Run integration tests, FAILING if the database is unavailable
 	uv run pytest tests/integration --require-db -v
 
-check: lint typecheck test  ## Full check: style, types, tests
+check: lint typecheck lint-imports test  ## Full check: style, types, boundaries, tests
 
-check-all: lint typecheck  ## Full check that also requires a live database
+check-all: lint typecheck lint-imports  ## Full check that also requires a live database
 	uv run pytest --require-db -v

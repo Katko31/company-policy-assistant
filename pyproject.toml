@@ -31,6 +31,8 @@ dev = [
     "pytest-asyncio>=0.24",
     # Required by starlette.testclient; starlette>=1.3 deprecates plain httpx here.
     "httpx2>=2.9",
+    # Enforces the architectural boundaries described in CLAUDE.md.
+    "import-linter>=2.1",
 ]
 
 [tool.ruff]
@@ -81,4 +83,71 @@ addopts = [
 ]
 markers = [
     "integration: requires a running PostgreSQL (make up && make migrate)",
+]
+
+# --- Architectural boundaries ---
+#
+# These contracts make the rules in CLAUDE.md checkable instead of merely
+# written down. They are deliberately specific "forbidden" contracts rather than
+# a layered architecture: app/core/startup.py imports app/db/models on purpose
+# (it compares the configured vector width against the schema), so a strict
+# layering would either be a lie or force a worse design to satisfy the tool.
+[tool.importlinter]
+root_package = "app"
+# Required to reason about forbidden third-party modules such as openai.
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Business logic does not import vendor SDKs"
+type = "forbidden"
+# Vendor SDKs belong behind the protocols in integrations/*/base.py. If one of
+# these modules needs openai, the abstraction has been bypassed.
+source_modules = [
+    "app.services",
+    "app.pipelines",
+    "app.guardrails",
+    "app.prompts",
+    "app.repositories",
+    "app.db",
+]
+forbidden_modules = ["openai", "tenacity"]
+
+[[tool.importlinter.contracts]]
+name = "Business logic depends on protocols, not concrete providers"
+type = "forbidden"
+# Knowing which provider is configured is the composition root's job
+# (api/dependencies.py, main.py, and the factories). Everything else sees only
+# the protocol, which is what makes LLM_PROVIDER a real switch.
+source_modules = [
+    "app.services",
+    "app.pipelines",
+    "app.guardrails",
+    "app.prompts",
+    "app.repositories",
+    "app.api.routes",
+]
+forbidden_modules = [
+    "app.integrations.llm.azure",
+    "app.integrations.llm.fake",
+    "app.integrations.embeddings.azure",
+    "app.integrations.embeddings.fake",
+]
+
+[[tool.importlinter.contracts]]
+name = "Core configuration does not depend on the layers above it"
+type = "forbidden"
+# config, logging and exceptions are imported by everything; a dependency back
+# up would create import cycles and make them untestable in isolation.
+source_modules = [
+    "app.core.config",
+    "app.core.logging",
+    "app.core.exceptions",
+]
+forbidden_modules = [
+    "app.api",
+    "app.services",
+    "app.pipelines",
+    "app.repositories",
+    "app.integrations",
+    "app.guardrails",
 ]

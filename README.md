@@ -27,7 +27,7 @@ small and runs locally, while following real production practices.
 ## Quick start
 
 ```bash
-make install     # create .venv and install dependencies
+make install     # create .venv, install dependencies, activate git hooks
 make env         # create .env from the template
 make up          # start PostgreSQL and wait until it is healthy
 make migrate     # create the schema
@@ -48,6 +48,17 @@ make help        # all available commands
 
 Integration tests skip themselves when no database is reachable, so `make test`
 works without Docker running.
+
+### Checks run automatically
+
+`make install` activates a versioned git hook (`.githooks/pre-commit`) that runs
+style, type, boundary and test checks before every commit and refuses the commit
+on failure. When integration tests skip for lack of a database it says so
+loudly, then lets the commit through — needing Docker to fix a typo would be
+absurd, but a quietly shrunken test suite looks exactly like a passing one.
+
+Bypass deliberately with `git commit --no-verify`. If hooks were never
+activated, run `make hooks`.
 
 ## Uploading documents
 

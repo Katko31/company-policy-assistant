@@ -23,5 +23,32 @@
       "Bash(source .env*)",
       "Bash(. .env*)"
     ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(git commit*)",
+            "command": "test \"$(git config core.hooksPath)\" = \".githooks\" || { echo 'The git pre-commit hook is not active, so this commit would skip every check. Run: make hooks' >&2; exit 2; }",
+            "statusMessage": "Checking that git hooks are active"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "jq -r '.tool_input.file_path // empty' | { read -r f; case \"$f\" in *.py) cd \"$CLAUDE_PROJECT_DIR\" && uv run ruff format \"$f\" && uv run ruff check --fix \"$f\";; esac; } >/dev/null 2>&1 || true",
+            "statusMessage": "Formatting"
+          }
+        ]
+      }
+    ]
   }
 }

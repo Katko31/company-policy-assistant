@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+#
+# Runs the full check suite before every commit.
+#
+# Lives in the repository rather than .git/hooks so it is versioned and survives
+# a fresh clone; `make hooks` points core.hooksPath here.
+#
+# Written because the rule "run the tests before committing" failed exactly the
+# way written rules do: the test that would have caught a broken change already
+# existed, and a single-file run was mistaken for a full one.
+#
+# Escape hatch: git commit --no-verify.
+
+set -uo pipefail
+
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+BOLD=$(tput bold 2>/dev/null || echo "")
+RED=$(tput setaf 1 2>/dev/null || echo "")
+YELLOW=$(tput setaf 3 2>/dev/null || echo "")
+GREEN=$(tput setaf 2 2>/dev/null || echo "")
+RESET=$(tput sgr0 2>/dev/null || echo "")
+
+fail() {
+    echo ""
+    echo "${RED}${BOLD}pre-commit: $1 failed${RESET}"
+    echo "Fix it, or bypass deliberately with: git commit --no-verify"
+    exit 1
+}
+
+echo "${BOLD}pre-commit: running checks${RESET}"
+
+uv run ruff check . || fail "ruff check"
+uv run ruff format --check . || fail "ruff format"
+uv run mypy app scripts || fail "mypy"
+uv run lint-imports || fail "import-linter"
+
+# Tests run into a temporary file so the skip count can be reported afterwards.
+test_output=$(mktemp)
+trap 'rm -f "$test_output"' EXIT
+
+if ! uv run pytest -q >"$test_output" 2>&1; then
+    cat "$test_output"
+    fail "pytest"
+fi
+
+# Integration tests skip themselves when no database is reachable. The commit is
+# still allowed -- requiring Docker to edit a README would be absurd -- but the
+# skip is stated loudly, because a silently reduced suite reads exactly like a
+# passing one.
+skipped=$(grep -oE '[0-9]+ skipped' "$test_output" | head -1 | grep -oE '[0-9]+' || echo 0)
+summary=$(tail -1 "$test_output")
+
+if [ "${skipped:-0}" -gt 0 ]; then
+    echo "${YELLOW}${BOLD}pre-commit: $skipped test(s) were SKIPPED${RESET}"
+    echo "${YELLOW}Integration tests need a database: make up && make migrate${RESET}"
+    echo "${YELLOW}They are not verifying anything in this commit.${RESET}"
+fi
+
+echo "${GREEN}pre-commit: $summary${RESET}"

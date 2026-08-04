@@ -179,6 +179,15 @@ Never let a fixture pin credentials or connection details of its own — read th
 through `Settings()` exactly as the application does, or the tests drift away
 from the environment they are supposed to be testing.
 
+**Integration tests own the database contents.** `tests/integration/conftest.py`
+empties `documents` and `conversations` before each test, because retrieval
+searches everything indexed: a document left behind by another test, or by
+manual experimentation, surfaces in results and makes assertions depend on run
+order. This is not hypothetical — a chat test passed alone and failed in a full
+run by matching a leftover `policies.csv`. Restore sample data with `make seed`.
+Always run the whole suite before committing; a single-file run proves nothing
+about isolation.
+
 Always run commands through `uv run` (or `make`) so they use the project `.venv`.
 
 ## Security rules

@@ -18,6 +18,7 @@ from app.api.routes import documents, health
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import get_logger, setup_logging
+from app.core.startup import run_startup_checks
 from app.db.session import create_engine, create_session_factory, dispose_engine
 from app.integrations.embeddings.factory import create_embedding_client
 
@@ -41,6 +42,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             "otel_enabled": settings.otel_enabled,
         },
     )
+
+    # Contradictions between individually-valid settings are caught here, before
+    # any traffic is accepted: the alternative is a 500 on the first request
+    # that happens to exercise them.
+    run_startup_checks(settings)
 
     # Creating the engine does not connect: the pool fills lazily on first use.
     # Startup therefore does not fail when the database is briefly unavailable,

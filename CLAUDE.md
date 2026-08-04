@@ -106,6 +106,13 @@ These are easy to break silently, so they are stated rather than implied.
   hide rules that are in the index. Use ~0.22 for Azure, ~0.12–0.15 for the fake
   embedder. Re-measure with `scripts/check_provider.py` after changing model or
   chunking rather than adjusting by feel.
+- **Settings that contradict each other are checked in `app/core/startup.py`,
+  not by field validators.** A field validator sees one value at a time, so it
+  cannot notice that `EMBEDDING_DIMENSIONS=1024` — legitimate for
+  text-embedding-3-large and under the index ceiling — disagrees with the fixed
+  `Vector(1536)` column. Left unchecked that started cleanly and failed on the
+  first upload, after the embedding call had been paid for, as an opaque 500.
+  Add cross-cutting checks there so they fail before traffic is accepted.
 - **Vector width is capped at 2000** by pgvector's HNSW limit — verified, not
   assumed: `column cannot have more than 2000 dimensions for hnsw index`. A
   native 3072-wide `text-embedding-3-large` vector can be stored but never

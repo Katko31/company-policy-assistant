@@ -21,7 +21,8 @@ import sys
 from pydantic import ValidationError
 
 from app.core.config import LLMProvider, Settings
-from app.core.exceptions import AppError
+from app.core.exceptions import AppError, ConfigurationError
+from app.core.startup import verify_embedding_dimensions
 from app.integrations.embeddings.factory import create_embedding_client
 
 OK = "  OK   "
@@ -102,6 +103,15 @@ async def main() -> int:
         print(f"api version: {settings.azure_openai_api_version}")
     print(f"configured vector width: {settings.embedding_dimensions}")
     print()
+
+    # Checked before any network call: a width that cannot be stored makes the
+    # provider check pointless, however well it answers.
+    try:
+        verify_embedding_dimensions(settings)
+    except ConfigurationError as exc:
+        print(f"[{FAIL}] {exc.message}")
+        print(f"         {exc.detail}")
+        return 1
 
     results = [await _check_chat(settings), await _check_embeddings(settings)]
 

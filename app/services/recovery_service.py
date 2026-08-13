@@ -102,13 +102,19 @@ class RecoveryService:
                 Document.status.in_(
                     [DocumentStatus.PENDING.value, DocumentStatus.PROCESSING.value]
                 ),
-                Document.created_at < cutoff,
+                # Measured from the last transition, never from created_at: a
+                # document uploaded during a worker outage is already old when
+                # a worker finally claims it, and a re-queued one keeps its
+                # original created_at for ever. Both make the sweep re-queue
+                # work that is actively in progress.
+                Document.status_changed_at < cutoff,
             )
         )
         stuck = list(result.scalars())
 
         requeued = 0
         abandoned = 0
+        to_enqueue: list[tuple[uuid.UUID, Path]] = []
 
         for document in stuck:
             stored_path = self._staged_path(document.id)
@@ -138,9 +144,10 @@ class RecoveryService:
                 REQUEUE_COUNT_KEY: attempts + 1,
             }
             document.status = DocumentStatus.PENDING
+            document.status_changed_at = datetime.now(UTC)
             await self._session.flush()
 
-            self._queue.enqueue("ingest_document", str(document.id), str(stored_path))
+            to_enqueue.append((document.id, stored_path))
             requeued += 1
 
             logger.info(
@@ -151,7 +158,16 @@ class RecoveryService:
                 },
             )
 
+        # Committed before any task is dispatched, for two reasons. The project
+        # rule against holding a transaction across a network call applies here
+        # as much as anywhere; and enqueueing first risks the commit failing
+        # afterwards, which would roll back the attempt counter while the task
+        # is already queued -- quietly weakening the max_reaper_requeues bound.
         await self._session.commit()
+
+        for document_id, stored_path in to_enqueue:
+            self._queue.enqueue("ingest_document", str(document_id), str(stored_path))
+
         return requeued, abandoned
 
     async def _abandon(self, document: Document, reason: str) -> None:

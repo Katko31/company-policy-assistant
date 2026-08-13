@@ -77,12 +77,15 @@ async def _make_document(
     *,
     status: DocumentStatus,
     age: timedelta,
+    since_transition: timedelta | None = None,
     metadata: dict[str, object] | None = None,
 ) -> Document:
-    """Insert a document with a chosen age.
+    """Insert a document with a chosen age and time-since-transition.
 
-    `created_at` has a server default, so it is set explicitly afterwards --
-    the age is the whole point of these tests.
+    Both timestamps have server defaults, so they are set explicitly afterwards.
+    `since_transition` defaults to `age`, which is the ordinary case: a document
+    nobody has touched since it was uploaded. Passing them separately is what
+    makes the backlog scenario expressible -- old upload, recent claim.
     """
     document = Document(
         filename="stranded.txt",
@@ -94,9 +97,17 @@ async def _make_document(
     session.add(document)  # type: ignore[attr-defined]
     await session.flush()  # type: ignore[attr-defined]
 
+    now = datetime.now(UTC)
     await session.execute(  # type: ignore[attr-defined]
-        text("UPDATE documents SET created_at = :created WHERE id = :id"),
-        {"created": datetime.now(UTC) - age, "id": document.id},
+        text(
+            "UPDATE documents SET created_at = :created, "
+            "status_changed_at = :changed WHERE id = :id"
+        ),
+        {
+            "created": now - age,
+            "changed": now - (since_transition if since_transition is not None else age),
+            "id": document.id,
+        },
     )
     await session.commit()  # type: ignore[attr-defined]
     await session.refresh(document)  # type: ignore[attr-defined]
@@ -245,3 +256,100 @@ async def test_unrelated_files_are_not_touched(session: object, staging: Path) -
 
     assert foreign.exists()
     assert unparseable.exists()
+
+
+async def test_document_claimed_recently_is_left_alone(session: object, staging: Path) -> None:
+    """A document claimed moments ago is safe, however old the upload is.
+
+    The backlog case, and the reason "stuck" is measured from the last
+    transition rather than from created_at: a worker that was down for twenty
+    minutes comes back to documents that are already older than the threshold.
+    Measuring from the upload would re-queue each one the instant a worker
+    started embedding it -- doubling the work and the provider bill precisely
+    when the system is catching up and least able to afford it.
+    """
+    document = await _make_document(
+        session,
+        status=DocumentStatus.PROCESSING,
+        age=timedelta(minutes=20),
+        since_transition=timedelta(seconds=30),
+    )
+    _stage(staging, document.id)
+    service, queue = _service(session, staging)
+
+    result = await service.sweep()
+
+    assert result.requeued == 0
+    assert queue.queued == []
+
+
+async def test_a_requeued_document_is_not_queued_again_immediately(
+    session: object, staging: Path
+) -> None:
+    """Re-queueing resets the clock, so the next sweep leaves it alone.
+
+    Without this every sweep queued the same document again -- three passes,
+    three tasks -- because created_at never changes. The retry budget would be
+    spent within minutes and the work multiplied by however often the sweep
+    runs.
+    """
+    document = await _make_document(session, status=DocumentStatus.PENDING, age=timedelta(hours=1))
+    _stage(staging, document.id)
+    service, queue = _service(session, staging)
+
+    first = await service.sweep()
+    second = await service.sweep()
+    third = await service.sweep()
+
+    assert (first.requeued, second.requeued, third.requeued) == (1, 0, 0)
+    assert len(queue.queued) == 1
+
+
+async def test_a_genuinely_hung_document_is_still_recovered(session: object, staging: Path) -> None:
+    """Measuring from the transition must not blind the sweep to real hangs.
+
+    A worker killed mid-document leaves PROCESSING untouched for ever; that is
+    the case the sweep exists for, and narrowing the window must not lose it.
+    """
+    document = await _make_document(
+        session,
+        status=DocumentStatus.PROCESSING,
+        age=timedelta(hours=2),
+        since_transition=timedelta(minutes=30),
+    )
+    _stage(staging, document.id)
+    service, queue = _service(session, staging)
+
+    result = await service.sweep()
+
+    assert result.requeued == 1
+    assert len(queue.queued) == 1
+
+
+async def test_tasks_are_dispatched_after_the_commit(session: object, staging: Path) -> None:
+    """Nothing is queued while the transaction is still open.
+
+    Two reasons, and the project already follows both elsewhere: a transaction
+    must not span a network call, and a commit failing after the dispatch would
+    roll back the attempt counter while the task is already on its way --
+    quietly weakening the re-queue limit.
+    """
+    document = await _make_document(session, status=DocumentStatus.PENDING, age=timedelta(hours=1))
+    _stage(staging, document.id)
+
+    dispatched_while_dirty: list[bool] = []
+
+    class _ObservingQueue(RecordingQueue):
+        def enqueue(self, task_name: str, *args: object) -> None:
+            dispatched_while_dirty.append(bool(session.dirty))  # type: ignore[attr-defined]
+            super().enqueue(task_name, *args)
+
+    service = RecoveryService(
+        session=session,  # type: ignore[arg-type]
+        task_queue=_ObservingQueue(),
+        settings=_settings(staging),
+    )
+
+    await service.sweep()
+
+    assert dispatched_while_dirty == [False]

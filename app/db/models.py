@@ -100,6 +100,23 @@ class Document(TimestampMixin, Base):
     # No default: the status is always stated explicitly at insert time, so a
     # row cannot quietly acquire a state nobody chose.
     status: Mapped[str] = mapped_column(String(32), nullable=False)
+
+    # When the status last changed. The recovery sweep measures "stuck" from
+    # here, not from created_at, and the difference is not academic:
+    #
+    #   - a document uploaded during a worker outage is already old by the time
+    #     a worker claims it, so created_at would have the sweep re-queue it
+    #     while it is actively being embedded;
+    #   - after a re-queue, created_at is unchanged, so every subsequent sweep
+    #     would queue it again -- burning the retry budget in minutes and
+    #     multiplying the embedding bill.
+    #
+    # Both were reproduced before this column existed.
+    status_changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
     chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # Free-form provenance: source path, page count, ingestion parameters.
     doc_metadata: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)

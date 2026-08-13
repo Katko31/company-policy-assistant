@@ -153,6 +153,24 @@ These are easy to break silently, so they are stated rather than implied.
   - The threshold **must** exceed `celery_task_time_limit_seconds`, or the sweep
     re-queues documents that are merely slow — doubling the work and the
     embedding bill. `verify_reaper_threshold` refuses to start otherwise.
+  - **"Stuck" is measured from `status_changed_at`, never from `created_at`.**
+    Using the upload time broke the threshold guarantee twice over, both
+    reproduced: a document uploaded during a worker outage is already older than
+    the threshold when a worker finally claims it, so the sweep re-queued it
+    mid-embedding; and a re-queued document keeps its `created_at`, so *every*
+    subsequent sweep queued it again — three passes, three tasks. Every status
+    transition goes through `DocumentRepository._set_status`, which stamps the
+    column, so it cannot drift.
+  - The sweep commits before dispatching anything, for the usual reason plus
+    one specific to it: a commit failing after the dispatch would roll back the
+    attempt counter while the task is already queued, weakening
+    `max_reaper_requeues` silently.
+  - Assumed, not enforced: exactly one Beat scheduler, and sweeps that finish
+    within their interval. Overlapping sweeps could re-queue the same document
+    twice — harmless thanks to idempotency, but wasteful. `SELECT … FOR UPDATE
+    SKIP LOCKED` is the fix if that ever becomes real.
+  - `max_reaper_requeues=0` disables re-queueing entirely: a stranded document
+    is abandoned on the first sweep that sees it.
   - Re-queueing is bounded by `max_reaper_requeues`: a permanently broken
     document would otherwise be a standing background expense.
 - **Retry only what can recover, and name the types you actually raise.**

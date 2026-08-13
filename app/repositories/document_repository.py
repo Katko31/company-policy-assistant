@@ -19,37 +19,54 @@ class DocumentRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def create_ready(
+    async def create_pending(
         self,
         *,
         filename: str,
         content_type: str,
-        chunk_count: int,
         metadata: dict[str, Any] | None = None,
     ) -> Document:
-        """Insert a document that has already been extracted and embedded.
+        """Insert a document that has been accepted but not yet processed.
 
-        The row is written at the end rather than at the start, so the
-        transaction stays short and does not span the slow embedding phase.
-
-        This is deliberately the only way to create a document. An earlier
-        version inserted a pending row first and updated it to `FAILED` on
-        error, which never worked: the request's transaction is rolled back
-        whole when the error propagates, taking the failure record with it.
-        Recording failures would require a separately committed transaction,
-        which this project does not need -- the client gets a precise error and
-        the pipeline logs the reason.
+        Creating the row before the work is what lets the API answer `202` with
+        an id the client can poll. It only became safe with the worker: the row
+        is committed by the request, and every later state change happens in the
+        worker's own transaction. When ingestion ran inside the request, a
+        failure rolled the row back along with everything else, so the status it
+        carried was a fiction.
         """
         document = Document(
             filename=filename,
             content_type=content_type,
-            status=DocumentStatus.READY,
-            chunk_count=chunk_count,
+            status=DocumentStatus.PENDING,
+            chunk_count=0,
             doc_metadata=metadata or {},
         )
         self._session.add(document)
         await self._session.flush()
         return document
+
+    async def mark_processing(self, document: Document) -> None:
+        """Record that a worker has claimed the document."""
+        document.status = DocumentStatus.PROCESSING
+        await self._session.flush()
+
+    async def mark_ready(self, document: Document, chunk_count: int) -> None:
+        """Record successful ingestion."""
+        document.status = DocumentStatus.READY
+        document.chunk_count = chunk_count
+        await self._session.flush()
+
+    async def mark_failed(self, document: Document, reason: str) -> None:
+        """Record a failure and why it happened.
+
+        The reason is the safe, domain-level message -- never a vendor error,
+        which can carry an endpoint or part of a key, and which is read back by
+        clients through the status endpoint.
+        """
+        document.status = DocumentStatus.FAILED
+        document.doc_metadata = {**document.doc_metadata, "failure_reason": reason}
+        await self._session.flush()
 
     async def get(self, document_id: uuid.UUID) -> Document | None:
         """Fetch a document by id."""

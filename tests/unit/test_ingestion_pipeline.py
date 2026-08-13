@@ -1,9 +1,12 @@
-"""Tests for ingestion ordering and upload limits.
+"""Tests for ingestion ordering, upload limits and queueing.
 
-These pin down properties that are invisible in the happy path but matter under
-load: that no database work happens while waiting on the embedding provider, and
-that a failed upload writes nothing.
+These pin down properties invisible in the happy path but decisive under load:
+that no database work happens while waiting on the embedding provider, that a
+redelivered task cannot duplicate chunks, and that a request queues work rather
+than doing it.
 """
+
+import uuid
 
 import pytest
 
@@ -11,9 +14,11 @@ from app.core.exceptions import IngestionError
 from app.integrations.vector_store.base import ChunkToStore
 from app.pipelines.ingestion_pipeline import IngestionPipeline
 
+DOCUMENT_ID = uuid.uuid4()
+
 
 class _RecordingEmbedder:
-    """Embedder that records what the database was doing while it ran."""
+    """Embedder that journals when it ran."""
 
     dimensions = 1536
     model_name = "recording"
@@ -29,100 +34,149 @@ class _RecordingEmbedder:
         return [0.0] * 1535 + [1.0]
 
 
+class _FakeDocument:
+    def __init__(self) -> None:
+        self.id = DOCUMENT_ID
+        self.status = "pending"
+        self.chunk_count = 0
+        self.doc_metadata: dict[str, object] = {}
+
+
 class _RecordingRepository:
     """Repository stub that journals writes instead of performing them."""
 
-    def __init__(self, journal: list[str]) -> None:
+    def __init__(self, journal: list[str], *, document: object | None = None) -> None:
         self._journal = journal
-        self.created = 0
+        self._document = document if document is not None else _FakeDocument()
+        self.ready_calls = 0
 
-    async def create_ready(self, **kwargs: object) -> object:
+    async def get(self, document_id: uuid.UUID) -> object | None:
+        self._journal.append("db_read")
+        return self._document
+
+    async def mark_ready(self, document: object, chunk_count: int) -> None:
         self._journal.append("db_write")
-        self.created += 1
-
-        class _Document:
-            id = __import__("uuid").uuid4()
-
-        return _Document()
+        self.ready_calls += 1
 
 
 class _RecordingStore:
-    """Vector store stub that journals inserts."""
+    """Vector store stub that journals inserts and deletions."""
 
     def __init__(self, journal: list[str]) -> None:
         self._journal = journal
+        self.deleted: list[uuid.UUID] = []
 
     async def add_chunks(self, chunks: list[ChunkToStore]) -> int:
         self._journal.append("db_write")
         return len(chunks)
 
+    async def delete_document_chunks(self, document_id: uuid.UUID) -> None:
+        self._journal.append("db_delete")
+        self.deleted.append(document_id)
 
-def _pipeline(journal: list[str]) -> tuple[IngestionPipeline, _RecordingRepository]:
-    repository = _RecordingRepository(journal)
+
+def _pipeline(
+    journal: list[str], *, document: object | None = None
+) -> tuple[IngestionPipeline, _RecordingRepository, _RecordingStore]:
+    repository = _RecordingRepository(journal, document=document)
+    store = _RecordingStore(journal)
     pipeline = IngestionPipeline(
         session=None,  # type: ignore[arg-type]  # unused by these stubs
         embedding_client=_RecordingEmbedder(journal),
         repository=repository,  # type: ignore[arg-type]
-        vector_store=_RecordingStore(journal),  # type: ignore[arg-type]
+        vector_store=store,  # type: ignore[arg-type]
     )
-    return pipeline, repository
+    return pipeline, repository, store
+
+
+async def _ingest(pipeline: IngestionPipeline, content: bytes, filename: str) -> object:
+    return await pipeline.ingest_into(
+        document_id=DOCUMENT_ID,
+        content=content,
+        filename=filename,
+        declared_content_type=None,
+    )
 
 
 async def test_no_database_work_precedes_embedding() -> None:
-    """Embedding must finish before the first write.
+    """Embedding must finish before the first database call.
 
-    Writing first would open a transaction that then stays `idle in
-    transaction` for the whole embedding phase -- seconds locally, minutes
+    Touching the database first would open a transaction that then stays `idle
+    in transaction` for the whole embedding phase -- seconds locally, minutes
     against Azure for a large document. That exceeds
     idle_in_transaction_session_timeout, so PostgreSQL kills the session
     mid-ingestion, and until then a pooled connection is held doing nothing but
     waiting on the network.
     """
     journal: list[str] = []
-    pipeline, _ = _pipeline(journal)
+    pipeline, _, _ = _pipeline(journal)
 
-    await pipeline.ingest(
-        content=b"Hotel bookings are limited to 220 EUR per night.",
-        filename="policy.txt",
-        declared_content_type="text/plain",
+    await _ingest(pipeline, b"Hotel bookings are limited to 220 EUR per night.", "policy.txt")
+
+    first_db = next(i for i, event in enumerate(journal) if event.startswith("db_"))
+    assert journal.index("embed") < first_db
+
+
+async def test_reprocessing_replaces_chunks_instead_of_adding() -> None:
+    """A redelivered task must not double the document's passages.
+
+    `task_acks_late` means a worker killed mid-document gets the task again. If
+    the second run appended, every passage would exist twice and skew retrieval
+    for good -- silently, since nothing downstream can tell the copies apart.
+    """
+    journal: list[str] = []
+    pipeline, _, store = _pipeline(journal)
+
+    await _ingest(pipeline, b"Hotel bookings are limited to 220 EUR.", "policy.txt")
+
+    assert store.deleted == [DOCUMENT_ID]
+    assert journal.index("db_delete") < journal.index("db_write")
+
+
+async def test_missing_document_is_reported() -> None:
+    """A document deleted before processing must fail cleanly."""
+    journal: list[str] = []
+    repository = _RecordingRepository(journal)
+    repository._document = None
+    pipeline = IngestionPipeline(
+        session=None,  # type: ignore[arg-type]
+        embedding_client=_RecordingEmbedder(journal),
+        repository=repository,  # type: ignore[arg-type]
+        vector_store=_RecordingStore(journal),  # type: ignore[arg-type]
     )
 
-    assert journal.index("embed") < journal.index("db_write")
+    with pytest.raises(IngestionError, match="no longer exists"):
+        await _ingest(pipeline, b"Some policy text.", "policy.txt")
 
 
 async def test_failed_extraction_writes_nothing() -> None:
-    """A document that cannot be extracted must leave no row behind.
+    """A document that cannot be extracted must leave the row untouched.
 
-    An earlier version created a pending row first and marked it FAILED on
-    error. That never worked: the request transaction is rolled back whole when
-    the error propagates, so the failure record vanished with it. Writing
-    nothing at all is the honest behaviour, and this test states it.
+    The worker marks it FAILED afterwards, in a transaction of its own; the
+    pipeline itself must not have written a partial result first.
     """
     journal: list[str] = []
-    pipeline, repository = _pipeline(journal)
+    pipeline, repository, _ = _pipeline(journal)
 
     with pytest.raises(IngestionError):
-        await pipeline.ingest(
-            content=b"Category,Limit\n,\n",
-            filename="empty.csv",
-            declared_content_type="text/csv",
-        )
+        await _ingest(pipeline, b"Category,Limit\n,\n", "empty.csv")
 
-    assert repository.created == 0
+    assert repository.ready_calls == 0
     assert "db_write" not in journal
 
 
 async def test_unsupported_type_is_rejected_before_any_work() -> None:
     """An unsupported file never reaches extraction or embedding."""
     journal: list[str] = []
-    pipeline, repository = _pipeline(journal)
+    pipeline, repository, _ = _pipeline(journal)
 
     with pytest.raises(IngestionError, match="Unsupported file type"):
-        await pipeline.ingest(
+        await pipeline.ingest_into(
+            document_id=DOCUMENT_ID,
             content=b"PK\x03\x04",
             filename="archive.zip",
             declared_content_type="application/zip",
         )
 
     assert journal == []
-    assert repository.created == 0
+    assert repository.ready_calls == 0

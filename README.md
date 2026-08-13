@@ -10,7 +10,7 @@ The purpose of the project is to work through the technologies involved —
 FastAPI, pgvector, Kinesis, Polars, OpenTelemetry — so the application stays
 small and runs locally, while following real production practices.
 
-## Status: step 4 of 9 — RAG pipeline
+## Status: step 5 of 9 — asynchronous ingestion
 
 | Step | Content | Status |
 |----|-----------|--------|
@@ -18,7 +18,7 @@ small and runs locally, while following real production practices.
 | 2 | PostgreSQL + pgvector, models, Alembic, Docker Compose | done |
 | 3 | Document upload, chunking, embeddings, vector search | done |
 | 4 | RAG pipeline, guardrails, prompt builder, LLM client | done |
-| 5 | Asynchronous ingestion (Celery + Redis) | — |
+| 5 | Asynchronous ingestion (Celery + Redis) | done |
 | 6 | Kinesis, LocalStack, consumer, Parquet | — |
 | 7 | Polars analytics | — |
 | 8 | OpenTelemetry, Prometheus, Tempo, Grafana, LangSmith | — |
@@ -29,10 +29,14 @@ small and runs locally, while following real production practices.
 ```bash
 make install     # create .venv, install dependencies, activate git hooks
 make env         # create .env from the template
-make up          # start PostgreSQL and wait until it is healthy
+make up          # start PostgreSQL and Redis
 make migrate     # create the schema
 make dev         # run the server
+make worker      # in a second terminal: process uploaded documents
 ```
+
+The worker is a separate process, so `make dev` alone accepts uploads but never
+finishes them — they stay `pending` until a worker runs.
 
 Then:
 
@@ -78,6 +82,25 @@ curl -X POST http://127.0.0.1:8000/api/v1/documents/upload \
 
 curl http://127.0.0.1:8000/api/v1/documents
 ```
+
+Uploading returns **202 Accepted**, not 201: the document exists but is not yet
+searchable. Extraction and embedding happen in a Celery worker, because
+embedding a large document takes long enough that holding an HTTP connection
+open for it is the wrong shape — it ties up a request worker, and any proxy
+timeout in between turns a working upload into an error.
+
+```json
+{
+  "document_id": "167b4366-...",
+  "status": "pending",
+  "status_url": "/api/v1/documents/167b4366-..."
+}
+```
+
+Poll that URL: the status moves `pending` → `processing` → `ready`, or `failed`
+with a `failure_reason` explaining why. A file whose type is unsupported is
+rejected with 400 immediately rather than becoming a queued failure — the check
+is instant and needs no worker.
 
 PDF, TXT and CSV are accepted. PDFs are chunked per page so citations can point
 at a page number; CSV rows become one chunk each, because a policy row is

@@ -1,0 +1,264 @@
+"""Celery application and background tasks.
+
+Started with:
+
+    celery --app=app.worker.celery_app worker --loglevel=info
+
+Celery is synchronous while everything below it here is async, so each task
+opens its own event loop with `asyncio.run`. That is correct for a prefork
+worker -- each task runs in its own process and owns its loop -- but it means a
+task must never reuse a resource created in another loop. Hence the engine,
+embedding client and session factory are built per task rather than shared:
+correctness first, and the cost is negligible next to the embedding calls.
+
+`acks_late` is on, so a task is acknowledged only after it finishes. If a worker
+is killed mid-document the task is redelivered rather than lost. The tradeoff is
+that a task must tolerate being run twice, which here means re-processing a
+document -- wasteful but not corrupting, since the second run overwrites the
+same row and replaces its chunks.
+"""
+
+import asyncio
+import uuid
+from pathlib import Path
+from typing import Any
+
+from celery import Celery
+from celery.signals import setup_logging as celery_setup_logging
+
+from app.core.config import Settings, get_settings
+from app.core.exceptions import AppError, IngestionError
+from app.core.logging import get_logger, setup_logging
+from app.db.models import DocumentStatus
+from app.db.session import create_engine, create_session_factory, dispose_engine
+from app.integrations.embeddings.base import EmbeddingClient
+from app.integrations.embeddings.factory import create_embedding_client
+from app.integrations.vector_store.pgvector_store import PgVectorStore
+from app.pipelines.ingestion_pipeline import IngestionPipeline
+from app.repositories.document_repository import DocumentRepository
+
+logger = get_logger(__name__)
+
+_settings = get_settings()
+
+celery_app = Celery(
+    "policy_assistant",
+    broker=_settings.celery_broker_url,
+    backend=_settings.celery_result_backend,
+)
+
+celery_app.conf.update(
+    task_serializer="json",
+    result_serializer="json",
+    accept_content=["json"],
+    timezone="UTC",
+    enable_utc=True,
+    result_expires=_settings.celery_result_expires_seconds,
+    # Hard ceiling on a single document. Without it one stuck task holds a
+    # worker process forever, and with concurrency=2 that is half the capacity.
+    task_time_limit=_settings.celery_task_time_limit_seconds,
+    # Warn shortly before the hard kill so the reason is in the log.
+    task_soft_time_limit=_settings.celery_task_time_limit_seconds - 30,
+    task_acks_late=True,
+    # One task at a time per process: ingestion is memory-hungry (the whole file
+    # plus its vectors) and prefetching several would multiply that.
+    worker_prefetch_multiplier=1,
+    # Runs tasks inline in the caller. Tests use it; production must not, since
+    # it would make uploads synchronous again while looking asynchronous.
+    task_always_eager=_settings.celery_task_always_eager,
+    task_eager_propagates=True,
+)
+
+
+@celery_setup_logging.connect
+def _configure_logging(**_: object) -> None:
+    """Give worker logs the same JSON shape as the API's.
+
+    Celery installs its own handlers otherwise, so worker output would be
+    formatted differently from everything else and stop being greppable.
+    """
+    setup_logging(get_settings())
+
+
+@celery_app.task(
+    name="ingest_document",
+    bind=True,
+    # Retries are for infrastructure that might recover -- a database blip, a
+    # rate-limited embedding provider. A malformed PDF fails identically every
+    # time, so IngestionError is excluded below rather than retried.
+    autoretry_for=(ConnectionError, TimeoutError),
+    retry_backoff=True,
+    retry_backoff_max=60,
+    retry_jitter=True,
+    max_retries=3,
+)
+def ingest_document(self: Any, document_id: str, stored_path: str) -> dict[str, Any]:
+    """Extract, embed and index a previously uploaded file.
+
+    Args:
+        document_id: Row created by the API when it accepted the upload.
+        stored_path: Where the API put the bytes.
+
+    Returns:
+        A small summary; the authoritative state is the document row, which the
+        client polls. The result backend is for debugging, not for the client.
+    """
+    return asyncio.run(_ingest(uuid.UUID(document_id), Path(stored_path)))
+
+
+async def _ingest(
+    document_id: uuid.UUID,
+    stored_path: Path,
+    embedding_client: EmbeddingClient | None = None,
+) -> dict[str, Any]:
+    """Async body of the task.
+
+    Args:
+        document_id: Row to fill in.
+        stored_path: Where the API staged the bytes.
+        embedding_client: Override for tests. The worker builds its own from
+            configuration; without this seam a test run with LLM_PROVIDER=azure
+            would call the paid service, which the specification forbids and
+            which the API's dependency overrides cannot reach -- they apply to
+            requests, and this code runs outside one.
+    """
+    settings = get_settings()
+    engine = create_engine(settings)
+    factory = create_session_factory(engine)
+
+    try:
+        content = _read_upload(stored_path)
+
+        # Claim the document. A short transaction of its own, committed before
+        # any slow work starts, so the status is visible to a polling client
+        # while the document is being processed.
+        async with factory() as session:
+            repository = DocumentRepository(session)
+            document = await repository.get(document_id)
+            if document is None:
+                # The row was deleted between accepting the upload and running
+                # the task. Nothing to do, and nothing to report to.
+                logger.warning(
+                    "Document no longer exists; dropping the task",
+                    extra={"document_id": str(document_id)},
+                )
+                _discard_upload(stored_path)
+                return {"document_id": str(document_id), "status": "missing"}
+
+            filename = document.filename
+            declared_type = document.content_type
+            await repository.mark_processing(document)
+            await session.commit()
+
+        client = embedding_client or create_embedding_client(settings)
+
+        try:
+            async with factory() as session:
+                pipeline = IngestionPipeline(
+                    session=session,
+                    embedding_client=client,
+                    repository=DocumentRepository(session),
+                    vector_store=PgVectorStore(session),
+                )
+                result = await pipeline.ingest_into(
+                    document_id=document_id,
+                    content=content,
+                    filename=filename,
+                    declared_content_type=declared_type,
+                )
+                await session.commit()
+
+        except Exception as exc:
+            # Recorded in a separate, committed transaction -- the whole reason
+            # a FAILED status is meaningful again now that a worker owns it.
+            await _record_failure(factory, document_id, exc)
+            raise
+
+        _discard_upload(stored_path)
+
+        logger.info(
+            "Document processed",
+            extra={
+                "document_id": str(document_id),
+                "chunk_count": result.chunk_count,
+            },
+        )
+        return {
+            "document_id": str(document_id),
+            "status": DocumentStatus.READY.value,
+            "chunk_count": result.chunk_count,
+        }
+
+    finally:
+        await dispose_engine(engine)
+
+
+def _read_upload(stored_path: Path) -> bytes:
+    """Read the staged file.
+
+    Raises:
+        IngestionError: The file is gone. Treated as a permanent failure: a
+            retry would look for the same missing path.
+    """
+    try:
+        return stored_path.read_bytes()
+    except OSError as exc:
+        raise IngestionError(
+            "The uploaded file is no longer available for processing.",
+            detail=f"{type(exc).__name__} reading {stored_path.name}",
+        ) from exc
+
+
+def _discard_upload(stored_path: Path) -> None:
+    """Delete the staged file once it is no longer needed.
+
+    Failure to delete is logged, never raised: the document is already indexed,
+    and losing that over a leftover temporary file would be absurd.
+    """
+    try:
+        stored_path.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning(
+            "Could not remove the staged upload",
+            extra={"detail": f"{type(exc).__name__}: {stored_path.name}"},
+        )
+
+
+async def _record_failure(factory: Any, document_id: uuid.UUID, error: Exception) -> None:
+    """Mark the document failed, in a transaction of its own.
+
+    The staged file is deliberately *not* deleted: a failed document may be
+    worth reprocessing once the cause is fixed.
+    """
+    reason = error.message if isinstance(error, AppError) else "unexpected processing error"
+    detail = error.detail if isinstance(error, AppError) else type(error).__name__
+
+    try:
+        async with factory() as session:
+            repository = DocumentRepository(session)
+            document = await repository.get(document_id)
+            if document is not None:
+                await repository.mark_failed(document, reason)
+                await session.commit()
+    except Exception as exc:
+        # Nothing further to do: the task is failing anyway, and this must not
+        # replace the original error with a bookkeeping one.
+        logger.exception(
+            "Could not record the failure",
+            extra={"document_id": str(document_id)},
+            exc_info=exc,
+        )
+        return
+
+    logger.warning(
+        "Document processing failed",
+        extra={"document_id": str(document_id), "reason": reason, "detail": detail},
+    )
+
+
+def upload_directory(settings: Settings | None = None) -> Path:
+    """Directory where uploads are staged for the worker."""
+    resolved = settings or get_settings()
+    path = Path(resolved.upload_storage_path)
+    path.mkdir(parents=True, exist_ok=True)
+    return path

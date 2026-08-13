@@ -22,6 +22,7 @@ from app.core.startup import run_startup_checks
 from app.db.session import create_engine, create_session_factory, dispose_engine
 from app.integrations.embeddings.factory import create_embedding_client
 from app.integrations.llm.factory import create_llm_client
+from app.worker import celery_app
 
 logger = get_logger(__name__)
 
@@ -61,6 +62,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # missing credential surfaces here at startup rather than on first upload.
     app.state.embedding_client = create_embedding_client(settings)
     app.state.llm_client = create_llm_client(settings)
+    # Holds a connection pool to the broker, so it is built once rather than
+    # per request. Queueing a task does not require Redis to be reachable at
+    # startup; a failure surfaces when the first upload is queued.
+    app.state.celery_app = celery_app
 
     yield
 

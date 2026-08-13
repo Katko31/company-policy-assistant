@@ -73,17 +73,27 @@ class IngestionPipeline:
         self._vector_store = vector_store
         self._embed_batch_size = embed_batch_size
 
-    async def ingest(
+    async def ingest_into(
         self,
         *,
+        document_id: uuid.UUID,
         content: bytes,
         filename: str,
         declared_content_type: str | None,
     ) -> IngestionResult:
-        """Ingest one uploaded file.
+        """Process an accepted upload into an existing document row.
+
+        The row is created by the API when it accepts the upload; this fills it
+        in. Splitting it that way is what lets the API answer immediately with
+        an id the client can poll.
+
+        Idempotent by design. `task_acks_late` means a worker killed mid-document
+        gets the task redelivered, so this must be safe to run twice: existing
+        chunks are removed before new ones are written, otherwise a redelivery
+        would double every passage and skew every future search.
 
         Raises:
-            IngestionError: The file cannot be processed. Nothing is written.
+            IngestionError: The file cannot be processed.
         """
         # --- Phase 1: no database work ------------------------------------
         content_type = detect_content_type(filename, declared_content_type)
@@ -116,20 +126,20 @@ class IngestionPipeline:
         embeddings = await self._embed_in_batches([chunk.text for chunk in chunks])
 
         # --- Phase 2: short transaction -----------------------------------
-        document = await self._repository.create_ready(
-            filename=filename,
-            content_type=content_type.value,
-            chunk_count=len(chunks),
-            metadata={
-                "size_bytes": len(content),
-                "embedding_model": self._embeddings.model_name,
-            },
-        )
+        document = await self._repository.get(document_id)
+        if document is None:
+            raise IngestionError(
+                "The document record no longer exists.",
+                detail=f"document_id={document_id}",
+            )
+
+        # Makes a redelivered task overwrite rather than accumulate.
+        await self._vector_store.delete_document_chunks(document_id)
 
         stored = await self._vector_store.add_chunks(
             [
                 ChunkToStore(
-                    document_id=document.id,
+                    document_id=document_id,
                     chunk_index=chunk.index,
                     text=chunk.text,
                     embedding=embedding,
@@ -139,16 +149,22 @@ class IngestionPipeline:
             ]
         )
 
+        document.doc_metadata = {
+            **document.doc_metadata,
+            "embedding_model": self._embeddings.model_name,
+        }
+        await self._repository.mark_ready(document, stored)
+
         logger.info(
             "Document ingested",
             extra={
-                "document_id": str(document.id),
+                "document_id": str(document_id),
                 "document_filename": filename,
                 "chunk_count": stored,
             },
         )
         return IngestionResult(
-            document_id=document.id,
+            document_id=document_id,
             filename=filename,
             chunk_count=stored,
             status=DocumentStatus.READY,

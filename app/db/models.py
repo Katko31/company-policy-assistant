@@ -64,24 +64,29 @@ class TimestampMixin:
 class DocumentStatus(StrEnum):
     """Ingestion state of a document.
 
-    Only READY exists today, and that is deliberate rather than an oversight.
-    Ingestion happens entirely before the row is written, so a document is
-    inserted only once it is fully extracted, embedded and stored; a failure
-    writes nothing at all.
+    Every state here is reachable, and each arrived with the code that produces
+    it. While ingestion was synchronous the enum was narrowed to READY alone:
+    the row was written only after the work succeeded, so PENDING and PROCESSING
+    could not occur, and FAILED was worse than absent -- the API recorded it
+    inside the request transaction, which was rolled back when the error
+    propagated, so the row never survived. An unreachable state invites
+    `if status == FAILED` checks that can never fire.
 
-    Earlier versions also declared PENDING, PROCESSING and FAILED. None of them
-    was reachable -- the failure path rolled back with the request transaction,
-    so a FAILED row never appeared. They were removed rather than kept "for
-    later" because an unreachable state invites code like `if status == FAILED`
-    that can never run, and a check that silently never fires is worse than an
-    absent feature.
-
-    The column stays because clients read it, and because moving ingestion to a
-    background job later would genuinely need PENDING and FAILED back -- at
-    which point they can be added together with the code that produces them.
+    The Celery worker changes both facts. It owns its own transaction, so a
+    failure is committed independently of whatever request queued the work.
     """
 
+    PENDING = "pending"
+    """Accepted and queued. No work has started."""
+
+    PROCESSING = "processing"
+    """A worker has claimed it."""
+
     READY = "ready"
+    """Indexed and searchable."""
+
+    FAILED = "failed"
+    """Processing failed; `doc_metadata["failure_reason"]` records why."""
 
 
 class Document(TimestampMixin, Base):

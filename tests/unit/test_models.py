@@ -70,17 +70,26 @@ def test_messages_are_deleted_with_their_conversation() -> None:
 
 
 def test_every_document_status_is_reachable() -> None:
-    """No status may exist that the code can never produce.
+    """No status may exist that the code cannot produce.
 
-    The enum previously declared PENDING, PROCESSING and FAILED, none of which
-    was reachable: ingestion writes the row only after it succeeds, and the
-    failure path rolled back with the request transaction. An unreachable state
-    invites `if status == FAILED` checks that can never fire, which is worse
-    than the state simply not existing.
+    All four are reachable now that ingestion runs in a worker: the API writes
+    PENDING when it accepts an upload, the worker sets PROCESSING when it claims
+    the document, and finishes at READY or FAILED. While ingestion was
+    synchronous only READY existed, because a failure rolled back with the
+    request transaction and the other states could never appear -- and an
+    unreachable state invites `if status == FAILED` checks that never fire.
     """
     from app.db.models import DocumentStatus
 
-    assert [status.value for status in DocumentStatus] == ["ready"]
+    declared = {status.value for status in DocumentStatus}
+    assert declared == {"pending", "processing", "ready", "failed"}
+
+    # Each one must be written somewhere in the application, not merely declared.
+    repository_source = Path("app/repositories/document_repository.py").read_text(encoding="utf-8")
+    for status in ("PENDING", "PROCESSING", "READY", "FAILED"):
+        assert f"DocumentStatus.{status}" in repository_source, (
+            f"{status} is declared but never written by the repository"
+        )
 
 
 def test_status_has_no_default() -> None:

@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install hooks dev lint lint-imports format typecheck test test-integration check check-all check-provider env require-env \
+.PHONY: help install hooks dev worker worker-status lint lint-imports format typecheck test test-integration check check-all check-provider env require-env \
         up up-all down logs psql migrate migrate-down migration reset-db
 
 help:  ## Show available commands
@@ -71,6 +71,12 @@ migration:  ## Generate a migration from model changes: make migration m="add x"
 
 dev:  ## Run the development server with auto-reload
 	uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+
+worker:  ## Run the Celery worker that processes uploaded documents
+	uv run celery --app=app.worker.celery_app worker --loglevel=info --concurrency=2
+
+worker-status:  ## Show queued and active ingestion tasks
+	uv run celery --app=app.worker.celery_app inspect active
 
 check-provider:  ## Verify the configured LLM provider works (never prints the key)
 	uv run python -m scripts.check_provider

@@ -1,7 +1,8 @@
 # Local development stack.
 #
-# Only PostgreSQL is defined at this step. LocalStack, the events consumer and
-# the observability stack join in later steps.
+# PostgreSQL and Redis start by default; the API, the Celery worker and the
+# one-shot migration run under the `full` profile. LocalStack, the events
+# consumer and the observability stack join in later steps.
 #
 # The application itself is normally run on the host with `make dev` for fast
 # reloads; the `app` service exists so the whole stack can also be started with
@@ -39,6 +40,65 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  redis:
+    # Broker and result backend for Celery. Alpine because nothing here needs
+    # more than the server itself.
+    image: redis:7-alpine
+    container_name: policy-redis
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    # No persistence on purpose: everything in Redis here is in-flight work. A
+    # queued task surviving a restart would be replayed against a database that
+    # may already contain its result.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  worker:
+    # Processes uploaded documents: extract, embed, store. Same image as the
+    # API with a different entrypoint, so the two cannot drift in dependencies.
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: policy-worker
+    command:
+      - celery
+      - --app=app.worker.celery_app
+      - worker
+      - --loglevel=info
+      # Ingestion is IO-bound (embedding provider, database), so a couple of
+      # processes is plenty. Concurrency against the provider is bounded by the
+      # embedding client's own semaphore regardless.
+      - --concurrency=2
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    volumes:
+      # The API writes the uploaded file here and the worker reads it. Sending
+      # file contents through the broker instead would abuse Redis as a data
+      # store; a real deployment would use object storage, and this volume
+      # stands in for it.
+      - uploads:/app/data/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    profiles:
+      - full
+
   migrate:
     # Runs once and exits. `app` waits for it to succeed, so the API never
     # starts against a schema that does not exist yet: a healthy database is
@@ -72,13 +132,19 @@ services:
       - path: .env
         required: false
     environment:
-      # Inside the compose network the database is reachable by service name.
+      # Inside the compose network services are reachable by name.
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
     ports:
       - "8000:8000"
+    volumes:
+      - uploads:/app/data/uploads
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
@@ -90,3 +156,4 @@ services:
 
 volumes:
   postgres_data:
+  uploads:

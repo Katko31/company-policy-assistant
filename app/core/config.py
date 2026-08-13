@@ -137,6 +137,23 @@ class Settings(BaseSettings):
     # --- Guardrails ---
     max_question_length: int = Field(default=2000, gt=0)
 
+    # --- Celery and Redis ---
+    redis_host: str = "localhost"
+    redis_port: int = 6379
+    # Separate logical databases so a `FLUSHDB` on results cannot drop queued
+    # tasks, and so the two can be inspected independently.
+    redis_broker_db: int = 0
+    redis_result_db: int = 1
+    # An upload that has been queued but never picked up is a bug, not a wait.
+    # This bounds how long a result is kept before it is considered lost.
+    celery_result_expires_seconds: int = Field(default=3600, gt=0)
+    # A document large enough to exceed this is a problem to investigate, not to
+    # keep retrying: without a limit one stuck task holds a worker indefinitely.
+    celery_task_time_limit_seconds: int = Field(default=600, gt=0)
+    # Runs tasks inline instead of dispatching them. Used by tests, never in
+    # production -- see the note in app/worker.py.
+    celery_task_always_eager: bool = False
+
     # --- AWS Kinesis ---
     aws_region: str = "eu-central-1"
     kinesis_stream_name: str = "rag-application-events"
@@ -144,6 +161,12 @@ class Settings(BaseSettings):
     kinesis_endpoint_url: str = ""
     aws_access_key_id: SecretStr = SecretStr("")
     aws_secret_access_key: SecretStr = SecretStr("")
+
+    # --- Upload storage ---
+    # Where the API puts an uploaded file for the worker to pick up. Sending the
+    # bytes through the broker instead would abuse Redis as a data store; a real
+    # deployment would use object storage, and this directory stands in for it.
+    upload_storage_path: str = "data/uploads"
 
     # --- Analytics ---
     events_data_path: str = "data/events"
@@ -195,6 +218,16 @@ class Settings(BaseSettings):
             f"postgresql+asyncpg://{self.postgres_user}:{password}"
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
         )
+
+    @property
+    def celery_broker_url(self) -> str:
+        """Redis URL for the task queue."""
+        return f"redis://{self.redis_host}:{self.redis_port}/{self.redis_broker_db}"
+
+    @property
+    def celery_result_backend(self) -> str:
+        """Redis URL for task results."""
+        return f"redis://{self.redis_host}:{self.redis_port}/{self.redis_result_db}"
 
     # Also a plain property. The value is only a boolean, so it leaks nothing by
     # itself, but it is derived from a secret and the "no computed_field on

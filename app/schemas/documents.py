@@ -6,13 +6,32 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
 
 
-class UploadResponse(BaseModel):
-    """Result of a document upload."""
+class UploadAcceptedResponse(BaseModel):
+    """Acknowledgement that an upload was accepted for processing.
 
-    document_id: uuid.UUID = Field(description="Identifier of the stored document")
+    Deliberately carries no chunk count: nothing has been extracted yet. Naming
+    the polling URL saves the client from constructing it and makes the
+    asynchronous contract obvious from the response alone.
+    """
+
+    document_id: uuid.UUID = Field(description="Identifier to poll for progress")
     filename: str
-    chunk_count: int = Field(description="Number of indexed chunks")
-    status: str = Field(description="Ingestion status: ready or failed")
+    status: str = Field(description="Always 'pending' at this point")
+    status_url: str = Field(description="Where to poll for the outcome")
+
+
+class DocumentStatusResponse(BaseModel):
+    """Where a document is in the ingestion pipeline."""
+
+    document_id: uuid.UUID
+    filename: str
+    status: str = Field(description="pending, processing, ready or failed")
+    chunk_count: int = Field(description="Indexed passages; 0 until processing completes")
+    created_at: datetime
+    failure_reason: str | None = Field(
+        default=None,
+        description="Why processing failed. Present only for failed documents.",
+    )
 
 
 class DocumentSummary(BaseModel):

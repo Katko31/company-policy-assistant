@@ -21,6 +21,9 @@ dependencies = [
     # Official async client, used only by the Azure adapter.
     "openai>=1.59",
     "tenacity>=9.0",
+    # Asynchronous ingestion: Celery workers with Redis as broker and backend.
+    "celery>=5.4",
+    "redis>=5.2",
 ]
 
 [dependency-groups]
@@ -70,6 +73,17 @@ plugins = ["pydantic.mypy"]
 [[tool.mypy.overrides]]
 module = ["tests.*"]
 disallow_untyped_defs = false
+
+# Celery ships no type information, so its decorators erase the types of the
+# functions they wrap. Narrowed to the worker module rather than relaxed
+# globally: everything else stays strict.
+[[tool.mypy.overrides]]
+module = ["celery.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["app.worker"]
+disallow_untyped_decorators = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

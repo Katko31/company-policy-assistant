@@ -122,6 +122,27 @@ These are easy to break silently, so they are stated rather than implied.
   from using it and silently turns every search into a sequential scan.
   `PgVectorStore.search` converts to similarity only after retrieval.
 
+## Asynchronous ingestion
+
+- **The request queues; the worker processes.** The API only validates the file
+  type, stages the bytes and creates the row. Anything slow belongs to the
+  worker, and `202` says so honestly — the document exists but is not yet
+  searchable.
+- **Commit the row before queueing.** Queue-first lets a worker start on a
+  document that does not exist yet.
+- **Files travel on disk, not through the broker.** Redis is a queue, not a
+  data store; the shared volume stands in for the object storage a real
+  deployment would use.
+- **Tasks must be safe to run twice.** `acks_late` redelivers a task whose
+  worker died, so `ingest_into` deletes existing chunks before writing new ones.
+  Appending instead would double every passage and skew retrieval silently.
+- **Each task owns its event loop and its resources.** Celery is synchronous, so
+  a task calls `asyncio.run`; an engine or client created in another loop must
+  never be reused across tasks.
+- **Retry only what can recover.** Connection and timeout errors are retried
+  with backoff; a malformed PDF fails identically every time and is recorded as
+  `FAILED` instead.
+
 ## Transaction conventions
 
 - **Never hold a transaction across a network call.** A flush *or a SELECT*
@@ -321,17 +342,18 @@ verifiable state.
   `sufficient_context: false` and no model call at all; two injection attempts
   are rejected with 422.*
 
-- [ ] **Step 5 — Asynchronous ingestion (Celery + Redis)**
-  Upload returns `202 Accepted` immediately; a Celery worker extracts, embeds
-  and stores. Brings the `DocumentStatus` states back to life — `PENDING`,
-  `PROCESSING`, `FAILED` return together with the code that produces them — and
-  adds a polling endpoint so a client can follow progress. Redis as broker and
-  result backend, both as Compose services.
-  Placed here on purpose: after the RAG pipeline works end to end, so the
-  project already does what it exists for; and before the Kinesis consumer and
-  the observability stack, so the two background processes appear next to each
-  other and step 8 instruments both in one pass rather than revisiting
-  telemetry later.
+- [x] **Step 5 — Asynchronous ingestion (Celery + Redis)**
+  `POST /documents/upload` stages the file, creates a `PENDING` row and returns
+  `202` with a polling URL; a Celery worker extracts, embeds and indexes it.
+  `GET /documents/{id}` reports progress. All four `DocumentStatus` values are
+  reachable again, each with the code that writes it. Redis and the worker are
+  Compose services; uploads are handed over on a shared volume rather than
+  through the broker.
+  *Verified: 164 tests pass; against a real worker and Redis the upload returns
+  in 92 ms and the document moves pending → processing → ready. The failure path
+  was confirmed by accident when the VPN dropped mid-test: the document ended as
+  `FAILED` with a safe reason readable through the API — the record that used to
+  vanish with the request transaction.*
 
 - [ ] **Step 6 — Kinesis events**
   `EventPublisher` protocol, `aioboto3` producer, LocalStack in Compose,

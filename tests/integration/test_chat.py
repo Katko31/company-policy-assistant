@@ -8,8 +8,10 @@ non-deterministic, and the specification forbids it.
 
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
+import pytest_asyncio
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
@@ -19,7 +21,9 @@ from app.db.session import check_database, create_engine
 from app.integrations.embeddings.fake import FakeEmbeddingClient
 from app.integrations.llm.fake import FakeLLMClient
 from app.main import create_app
+from app.worker import _ingest
 from tests.conftest import skip_or_fail_without_database
+from tests.integration.conftest import RecordingCelery
 
 pytestmark = pytest.mark.integration
 
@@ -53,17 +57,32 @@ def client(request: pytest.FixtureRequest) -> Iterator[TestClient]:
     )
     app.dependency_overrides[get_llm_client] = FakeLLMClient
     with TestClient(app) as test_client:
+        # No broker in tests: uploads record what they would have queued, and
+        # the indexed_client fixture runs that work directly.
+        test_client.app.state.celery_app = RecordingCelery()  # type: ignore[attr-defined]
         yield test_client
 
 
-@pytest.fixture
-def indexed_client(client: TestClient) -> TestClient:
-    """A client with the travel policy already ingested."""
+@pytest_asyncio.fixture
+async def indexed_client(client: TestClient) -> TestClient:
+    """A client with the travel policy uploaded *and* processed.
+
+    Ingestion is asynchronous now, so accepting the upload is not enough: the
+    task the request queued has to run before anything is searchable.
+    """
     response = client.post(
         "/api/v1/documents/upload",
         files={"file": ("chat_policy.txt", TRAVEL_POLICY, "text/plain")},
     )
-    assert response.status_code == 201, response.text
+    assert response.status_code == 202, response.text
+
+    recorder: RecordingCelery = client.app.state.celery_app  # type: ignore[attr-defined]
+    _, args = recorder.queued[-1]
+    await _ingest(
+        uuid.UUID(str(args[0])),
+        Path(str(args[1])),
+        FakeEmbeddingClient(dimensions=Settings().embedding_dimensions),
+    )
     return client
 
 

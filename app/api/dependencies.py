@@ -19,10 +19,10 @@ from app.db.session import get_session_from_factory
 from app.integrations.embeddings.base import EmbeddingClient
 from app.integrations.llm.base import LLMClient
 from app.integrations.vector_store.pgvector_store import PgVectorStore
-from app.pipelines.ingestion_pipeline import IngestionPipeline
 from app.pipelines.rag_pipeline import RagPipeline
 from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.document_repository import DocumentRepository
+from app.services.ingestion_service import IngestionService
 from app.services.rag_service import RagService
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
@@ -77,22 +77,27 @@ VectorStoreDep = Annotated[PgVectorStore, Depends(get_vector_store)]
 """Vector store scoped to the current request."""
 
 
-def get_ingestion_pipeline(
+def get_ingestion_service(
+    request: Request,
     session: DbSessionDep,
-    embedding_client: EmbeddingClientDep,
-    vector_store: VectorStoreDep,
-) -> IngestionPipeline:
-    """Assemble the ingestion pipeline for this request."""
-    return IngestionPipeline(
+    settings: SettingsDep,
+) -> IngestionService:
+    """Assemble the upload-accepting service for this request.
+
+    Note what it does *not* get: no embedding client and no vector store. The
+    request only stages the file and queues the work; the pipeline that needs
+    those runs in the worker.
+    """
+    return IngestionService(
         session=session,
-        embedding_client=embedding_client,
         repository=DocumentRepository(session),
-        vector_store=vector_store,
+        celery_app=request.app.state.celery_app,
+        settings=settings,
     )
 
 
-IngestionPipelineDep = Annotated[IngestionPipeline, Depends(get_ingestion_pipeline)]
-"""Ingestion pipeline wired to the request's session and the configured provider."""
+IngestionServiceDep = Annotated[IngestionService, Depends(get_ingestion_service)]
+"""Accepts uploads and queues them; does no processing itself."""
 
 
 def get_llm_client(request: Request) -> LLMClient:

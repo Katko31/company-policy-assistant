@@ -19,6 +19,20 @@ practices.
 Full plan: `~/.claude/plans/description-odt-delightful-sprout.md`.
 Original specification: `description.odt`.
 
+## Where things stand
+
+Steps 1–5 are done and verified against real infrastructure. **Step 6, Kinesis
+events, is next.** The repository is clean, 194 tests pass, and the pre-commit
+hook starts PostgreSQL itself for any commit touching code.
+
+Two operational notes that cost time when forgotten:
+
+- The Azure resource filters by IP. If embeddings suddenly return 403, check the
+  VPN before suspecting the key — `make check-provider` says which it is.
+- Integration tests wipe `documents` and `conversations` and delete staged
+  uploads. After a test run the database is empty, so re-upload the sample files
+  before trying a question by hand.
+
 ## Conventions
 
 - **All code, comments, docstrings, log messages, commit messages and documentation
@@ -81,16 +95,27 @@ Two limits worth knowing rather than discovering:
 ## Commands
 
 ```bash
-make install    # create .venv, install dependencies, activate git hooks
-make hooks      # activate git hooks on their own (needed once per clone)
-make env        # create .env from the template
-make up         # start PostgreSQL and wait until it is healthy
-make migrate    # apply migrations
-make dev        # run the dev server on :8000
-make check      # lint + typecheck + tests
-make psql       # open a psql shell
-make reset-db   # drop the volume and rebuild the schema from scratch
+make install        # create .venv, install dependencies, activate git hooks
+make hooks          # activate git hooks alone (needed once per clone)
+make env            # create .env from the template
+make up             # start PostgreSQL and Redis, wait until healthy
+make migrate        # apply migrations
+
+make dev            # API on :8000
+make worker         # Celery worker -- uploads stay PENDING without it
+make beat           # scheduler for the recovery sweep
+make sweep          # run one recovery sweep now
+
+make check          # lint + typecheck + boundaries + tests
+make check-all      # the same, but integration tests must run, not skip
+make check-provider # verify the configured LLM provider (never prints the key)
+make psql           # psql shell
+make reset-db       # drop the volume and rebuild the schema
 ```
+
+Running the whole thing locally takes **three processes**: `make dev`,
+`make worker`, and `make beat`. Without the worker an upload is accepted and
+never processed; without beat, nothing recovers work stranded by a crash.
 
 Run `make help` for the full list.
 
@@ -420,14 +445,14 @@ verifiable state.
 
 | Topic | Decision |
 |---|---|
-| LLM access | No Azure credentials yet. Both adapters live behind one protocol; `LLM_PROVIDER=fake` is the default and needs no network. Switching to Azure is one environment variable. |
+| LLM access | Azure works and is configured: `gpt-4o-mini` for chat, `text-embedding-3-large` for embeddings, both verified end to end. `LLM_PROVIDER=fake` remains the offline default and is what tests use. **The Azure resource has an IP allowlist**, so a dropped VPN produces a 403 that looks like a credentials problem — `make check-provider` diagnoses it in seconds. |
 | Fake embeddings | Hashing trick over tokens, not random vectors — lexical overlap yields meaningful cosine similarity, so vector search is actually exercised without Azure. |
 | Embedding size | 1536 for both providers, matching `text-embedding-3-small`, so the schema survives a provider switch. |
 | Secrets | `.env` + `.gitignore` + deny rules + `SecretStr`. SOPS/age only if the project moves to a shared repository. |
 | Scope | All six phases of the specification, split into nine verifiable steps. |
 | Git | Initialised on `main`. Commits only when the user asks. |
-| Async ingestion | Celery + Redis, added as step 5. The original specification banned both; its author revised that decision, so this is a deliberate change of scope rather than an oversight. The Kafka ban still stands — event streaming uses Kinesis. |
-| `DocumentStatus` | Narrowed to `READY` while ingestion is synchronous, because unreachable states invite checks that can never fire. `PENDING`, `PROCESSING` and `FAILED` return in step 5, together with the code that produces them. |
+| Async ingestion | Celery + Redis, done in step 5. The original specification banned both; its author revised that decision, so this is a deliberate change of scope rather than an oversight. The Kafka ban still stands — event streaming uses Kinesis. |
+| `DocumentStatus` | All four values are live. They were narrowed to `READY` alone while ingestion was synchronous, because unreachable states invite checks that can never fire, and returned in step 5 with the worker that produces them. |
 
 ## Known limitations, accepted deliberately
 
@@ -450,6 +475,6 @@ No frontend (Swagger UI is enough). Do not introduce Kafka, Kubernetes, or
 Spark — the specification rules them out explicitly.
 
 **Celery and Redis are an exception, added deliberately.** The original
-specification banned them, but its author revised that decision: asynchronous
-ingestion with Celery and Redis is now an explicit goal of the project, planned
-as step 5. Event streaming still uses Kinesis, not Kafka — that ban stands.
+specification banned them, but its author revised that decision, and step 5
+implemented asynchronous ingestion on both. Event streaming still uses Kinesis,
+not Kafka — that ban stands.

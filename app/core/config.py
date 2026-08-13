@@ -154,6 +154,23 @@ class Settings(BaseSettings):
     # production -- see the note in app/worker.py.
     celery_task_always_eager: bool = False
 
+    # --- Recovery sweep ---
+    # How often the reaper looks for work that fell through the cracks: a task
+    # lost because the broker was restarted, or a worker killed mid-document.
+    reaper_interval_seconds: int = Field(default=300, gt=0)
+    # How long a document may sit in PENDING or PROCESSING before it counts as
+    # stuck. Must exceed celery_task_time_limit_seconds, or the reaper would
+    # re-queue documents that are simply still being processed -- doubling the
+    # work and the embedding bill. Enforced in app/core/startup.py.
+    stuck_document_threshold_seconds: int = Field(default=900, gt=0)
+    # A staged file older than this is removed even if its document still
+    # exists. Failed documents keep their file so they can be reprocessed, but
+    # not indefinitely -- otherwise the directory only ever grows.
+    staged_file_ttl_hours: int = Field(default=48, gt=0)
+    # A document that keeps failing must not be re-queued for ever: each attempt
+    # costs embedding calls. After this many sweeps it is left FAILED.
+    max_reaper_requeues: int = Field(default=3, ge=0)
+
     # --- AWS Kinesis ---
     aws_region: str = "eu-central-1"
     kinesis_stream_name: str = "rag-application-events"

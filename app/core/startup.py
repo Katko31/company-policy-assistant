@@ -49,9 +49,42 @@ def verify_embedding_dimensions(settings: Settings) -> None:
     )
 
 
+def verify_reaper_threshold(settings: Settings) -> None:
+    """Ensure the recovery sweep cannot re-queue documents still being processed.
+
+    `stuck_document_threshold_seconds` must exceed `celery_task_time_limit_seconds`.
+    If it does not, a document that is merely slow gets swept up and queued a
+    second time while the first worker is still on it: the work is done twice,
+    the embedding provider is billed twice, and -- because a second task claims
+    the same row -- the status flips back and forth for anyone polling.
+
+    Nothing about that failure looks like a misconfiguration from the outside,
+    which is exactly why it is checked before the process accepts traffic.
+
+    Raises:
+        ConfigurationError: The threshold does not leave room for a slow task.
+    """
+    threshold = settings.stuck_document_threshold_seconds
+    time_limit = settings.celery_task_time_limit_seconds
+
+    if threshold > time_limit:
+        return
+
+    raise ConfigurationError(
+        "STUCK_DOCUMENT_THRESHOLD_SECONDS must be greater than CELERY_TASK_TIME_LIMIT_SECONDS",
+        detail=(
+            f"threshold {threshold}s does not exceed the task time limit "
+            f"{time_limit}s, so the recovery sweep would re-queue documents that "
+            "are still being processed -- duplicating the work and the embedding "
+            "cost. Set the threshold comfortably above the time limit."
+        ),
+    )
+
+
 def run_startup_checks(settings: Settings) -> None:
     """Run every consistency check. Called from `lifespan`."""
     verify_embedding_dimensions(settings)
+    verify_reaper_threshold(settings)
     logger.info(
         "Startup checks passed",
         extra={"embedding_dimensions": settings.embedding_dimensions},

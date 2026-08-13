@@ -98,7 +98,13 @@ timeout in between turns a working upload into an error.
 ```
 
 Poll that URL: the status moves `pending` → `processing` → `ready`, or `failed`
-with a `failure_reason` explaining why. A file whose type is unsupported is
+with a `failure_reason` explaining why.
+
+Work is not lost if something breaks in between. If the queue refuses the task
+the upload is rolled back and answered with `503`, rather than leaving a
+document nobody will process. And a scheduled sweep (`make beat`, or
+`make sweep` to run it once) re-queues documents stranded by a broker restart or
+a killed worker, and deletes staged files that no longer belong to anything. A file whose type is unsupported is
 rejected with 400 immediately rather than becoming a queued failure — the check
 is instant and needs no worker.
 

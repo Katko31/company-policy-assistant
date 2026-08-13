@@ -39,9 +39,12 @@ from app.db.models import DocumentStatus
 from app.db.session import create_engine, create_session_factory, dispose_engine
 from app.integrations.embeddings.base import EmbeddingClient
 from app.integrations.embeddings.factory import create_embedding_client
+from app.integrations.tasks.base import TaskQueue
+from app.integrations.tasks.celery_queue import CeleryTaskQueue
 from app.integrations.vector_store.pgvector_store import PgVectorStore
 from app.pipelines.ingestion_pipeline import IngestionPipeline
 from app.repositories.document_repository import DocumentRepository
+from app.services.recovery_service import RecoveryService
 
 logger = get_logger(__name__)
 
@@ -84,6 +87,16 @@ def _configure_logging(**_: object) -> None:
     formatted differently from everything else and stop being greppable.
     """
     setup_logging(get_settings())
+
+
+celery_app.conf.beat_schedule = {
+    # Sweeps for work that fell through the cracks: a task lost to a broker
+    # restart, a worker killed mid-document, staged files nobody will read.
+    "recover-stranded-documents": {
+        "task": "recover_stranded_documents",
+        "schedule": float(_settings.reaper_interval_seconds),
+    },
+}
 
 
 MAX_TASK_RETRIES = 3
@@ -318,3 +331,42 @@ def upload_directory(settings: Settings | None = None) -> Path:
     path = Path(resolved.upload_storage_path)
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+@celery_app.task(name="recover_stranded_documents")
+def recover_stranded_documents() -> dict[str, int]:
+    """Re-queue stranded documents and delete staged files nobody needs.
+
+    Runs on a schedule from Celery Beat. Deliberately not retried: the next
+    sweep is a few minutes away and will find anything this one missed, so a
+    failed sweep is not worth compounding with retries.
+    """
+    return asyncio.run(_sweep())
+
+
+async def _sweep(task_queue: TaskQueue | None = None) -> dict[str, int]:
+    """Async body of the recovery sweep.
+
+    Args:
+        task_queue: Override for tests, which must not need a broker.
+    """
+    settings = get_settings()
+    engine = create_engine(settings)
+    factory = create_session_factory(engine)
+
+    try:
+        async with factory() as session:
+            service = RecoveryService(
+                session=session,
+                task_queue=task_queue or CeleryTaskQueue(celery_app),
+                settings=settings,
+            )
+            result = await service.sweep()
+
+        return {
+            "requeued": result.requeued,
+            "abandoned": result.abandoned,
+            "files_removed": result.files_removed,
+        }
+    finally:
+        await dispose_engine(engine)

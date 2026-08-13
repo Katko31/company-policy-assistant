@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install hooks dev worker worker-status lint lint-imports format typecheck test test-integration check check-all check-provider env require-env \
+.PHONY: help install hooks dev worker worker-status beat sweep lint lint-imports format typecheck test test-integration check check-all check-provider env require-env \
         up up-all down logs psql migrate migrate-down migration reset-db
 
 help:  ## Show available commands
@@ -77,6 +77,12 @@ worker:  ## Run the Celery worker that processes uploaded documents
 
 worker-status:  ## Show queued and active ingestion tasks
 	uv run celery --app=app.worker.celery_app inspect active
+
+beat:  ## Run the scheduler that triggers the recovery sweep
+	uv run celery --app=app.worker.celery_app beat --loglevel=info
+
+sweep:  ## Run one recovery sweep now, without waiting for the schedule
+	uv run python -c "from app.worker import recover_stranded_documents as t; print(t())"
 
 check-provider:  ## Verify the configured LLM provider works (never prints the key)
 	uv run python -m scripts.check_provider

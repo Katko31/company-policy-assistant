@@ -8,7 +8,11 @@ import pytest
 
 from app.core.config import Settings
 from app.core.exceptions import ConfigurationError
-from app.core.startup import run_startup_checks, verify_embedding_dimensions
+from app.core.startup import (
+    run_startup_checks,
+    verify_embedding_dimensions,
+    verify_reaper_threshold,
+)
 from app.db.models import EMBEDDING_DIMENSIONS
 
 
@@ -47,3 +51,46 @@ def test_startup_checks_run_every_check() -> None:
 
     with pytest.raises(ConfigurationError):
         run_startup_checks(settings)
+
+
+class TestReaperThreshold:
+    """The sweep must not re-queue documents that are merely still processing."""
+
+    def test_threshold_above_the_time_limit_passes(self) -> None:
+        settings = Settings(
+            _env_file=None,  # type: ignore[call-arg]
+            stuck_document_threshold_seconds=900,
+            celery_task_time_limit_seconds=600,
+        )
+
+        verify_reaper_threshold(settings)
+
+    @pytest.mark.parametrize("threshold", [600, 300, 60])
+    def test_threshold_at_or_below_the_time_limit_is_rejected(self, threshold: int) -> None:
+        """Otherwise a slow document is swept up while a worker still holds it.
+
+        The work is then done twice and the embedding provider billed twice,
+        and the status flips back and forth for anyone polling -- none of which
+        looks like a misconfiguration from the outside.
+        """
+        settings = Settings(
+            _env_file=None,  # type: ignore[call-arg]
+            stuck_document_threshold_seconds=threshold,
+            celery_task_time_limit_seconds=600,
+        )
+
+        with pytest.raises(ConfigurationError) as exc_info:
+            verify_reaper_threshold(settings)
+
+        assert exc_info.value.detail is not None
+        assert "re-queue documents that are still being processed" in exc_info.value.detail
+
+    def test_startup_checks_include_the_threshold(self) -> None:
+        settings = Settings(
+            _env_file=None,  # type: ignore[call-arg]
+            stuck_document_threshold_seconds=60,
+            celery_task_time_limit_seconds=600,
+        )
+
+        with pytest.raises(ConfigurationError):
+            run_startup_checks(settings)

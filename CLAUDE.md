@@ -139,6 +139,22 @@ These are easy to break silently, so they are stated rather than implied.
 - **Each task owns its event loop and its resources.** Celery is synchronous, so
   a task calls `asyncio.run`; an engine or client created in another loop must
   never be reused across tasks.
+- **Stranded work is recovered, not merely reported.** Two mechanisms, because
+  neither is sufficient alone:
+  - `IngestionService` compensates a failed `enqueue` — the row is already
+    committed by then, so it deletes the document and its staged file and
+    answers `503`. Without it a client would get an error while a `PENDING`
+    document lingered for ever.
+  - `RecoveryService` sweeps on a schedule (Celery Beat) for documents stuck in
+    `PENDING`/`PROCESSING` past `stuck_document_threshold_seconds`, re-queues
+    them, and deletes staged files with no document or older than the TTL. This
+    is what covers a broker restart or a killed worker, neither of which the
+    compensation can see.
+  - The threshold **must** exceed `celery_task_time_limit_seconds`, or the sweep
+    re-queues documents that are merely slow — doubling the work and the
+    embedding bill. `verify_reaper_threshold` refuses to start otherwise.
+  - Re-queueing is bounded by `max_reaper_requeues`: a permanently broken
+    document would otherwise be a standing background expense.
 - **Retry only what can recover, and name the types you actually raise.**
   `RETRYABLE_TASK_ERRORS` lists `LLMRateLimitError`, `LLMTimeoutError` and
   SQLAlchemy's `OperationalError`. An earlier version listed the builtin
@@ -406,13 +422,6 @@ verifiable state.
   semaphore slot for far longer than `llm_request_timeout_seconds` suggests.
   There is no overall per-request budget yet. Tune them together, and treat a
   raised retry count as a concurrency change too.
-- **A failed enqueue orphans a PENDING document.** The row is committed and the
-  file staged before `send_task`; if Redis is unreachable the client gets a 500
-  and the document stays `PENDING` for ever, with its staged file on disk.
-  Redis also runs without persistence, so a restart drops queued tasks with the
-  same result. There is no reaper and no reprocess endpoint — recovering means
-  deleting the row by hand. Worth building when this is more than a local demo:
-  a periodic sweep that re-queues `PENDING` documents older than a few minutes.
 - **429 backoff ignores `Retry-After`.** The provider often states how long to
   wait; pure exponential jitter can retry sooner and be rejected again. Worth
   honouring the header when this path sees real load.

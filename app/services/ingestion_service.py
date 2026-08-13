@@ -20,7 +20,7 @@ from pathlib import Path
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.core.exceptions import IngestionError
+from app.core.exceptions import IngestionError, QueueUnavailableError
 from app.core.logging import get_logger
 from app.db.models import Document
 from app.integrations.tasks.base import TaskQueue
@@ -28,6 +28,21 @@ from app.repositories.document_repository import DocumentRepository
 from app.services.extraction import detect_content_type
 
 logger = get_logger(__name__)
+
+
+def _discard(stored_path: Path) -> None:
+    """Delete a staged file, never raising.
+
+    Synchronous on purpose: file removal is blocking work, and pretending
+    otherwise inside an async function only hides that.
+    """
+    try:
+        stored_path.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning(
+            "Could not remove the staged file",
+            extra={"detail": f"{type(exc).__name__}: {stored_path.name}"},
+        )
 
 
 class IngestionService:
@@ -75,7 +90,27 @@ class IngestionService:
         # Committed before queueing: a worker must never find the row missing.
         await self._session.commit()
 
-        self._queue.enqueue("ingest_document", str(document.id), str(stored_path))
+        try:
+            self._queue.enqueue("ingest_document", str(document.id), str(stored_path))
+        except Exception as exc:
+            # The row is already committed, so there is nothing to roll back --
+            # it has to be undone explicitly. Without this the client gets a 500
+            # while a PENDING document and its staged file remain for ever, with
+            # no worker that will ever look at them.
+            #
+            # The reaper would eventually notice, but only after the stuck
+            # threshold, and only if it is running. Failing cleanly here is both
+            # faster and honest: the upload did not happen.
+            await self._undo(document, stored_path)
+            logger.exception(
+                "Could not queue the document for processing; upload rolled back",
+                extra={"document_id": str(document.id)},
+                exc_info=exc,
+            )
+            raise QueueUnavailableError(
+                "The document could not be queued for processing. Please try again.",
+                detail=f"enqueue failed: {type(exc).__name__}",
+            ) from exc
 
         logger.info(
             "Upload accepted and queued",
@@ -86,6 +121,26 @@ class IngestionService:
             },
         )
         return document
+
+    async def _undo(self, document: Document, stored_path: Path) -> None:
+        """Remove a document and its staged file after a failed enqueue.
+
+        Best-effort by necessity: this runs while already handling a failure, so
+        anything that goes wrong here is logged and swallowed. Leaving a stray
+        row is better than replacing a clear "could not queue" error with an
+        obscure one from the cleanup.
+        """
+        try:
+            await self._session.delete(document)
+            await self._session.commit()
+        except Exception as exc:
+            logger.exception(
+                "Could not remove the document after a failed enqueue",
+                extra={"document_id": str(document.id)},
+                exc_info=exc,
+            )
+
+        _discard(stored_path)
 
     def _stage(self, document_id: uuid.UUID, content: bytes) -> Path:
         """Write the upload where the worker can read it.

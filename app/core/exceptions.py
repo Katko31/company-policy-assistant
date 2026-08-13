@@ -138,6 +138,19 @@ class IngestionError(AppError):
     error_code = "ingestion_error"
 
 
+class QueueUnavailableError(ExternalServiceError):
+    """The task queue would not accept the work.
+
+    Deliberately not an `IngestionError`: that is a 400, which tells the client
+    its file was wrong. An unreachable broker is our problem, not theirs, and
+    retrying the identical request is exactly the right response -- which is
+    what 503 means and 400 does not.
+    """
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    error_code = "queue_unavailable"
+
+
 # --- Handlers ---
 
 

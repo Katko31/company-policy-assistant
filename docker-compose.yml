@@ -99,6 +99,43 @@ services:
     profiles:
       - full
 
+  beat:
+    # Celery Beat: schedules the recovery sweep. A separate service because
+    # exactly one scheduler must run -- two would double every sweep, and with
+    # re-queueing that means doubled embedding calls.
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: policy-beat
+    command:
+      - celery
+      - --app=app.worker.celery_app
+      - beat
+      - --loglevel=info
+      # Keep the schedule file on the writable volume; the image runs as a
+      # non-root user and cannot write to the working directory.
+      - --schedule=/app/data/uploads/celerybeat-schedule
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    volumes:
+      - uploads:/app/data/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    profiles:
+      - full
+
   migrate:
     # Runs once and exits. `app` waits for it to succeed, so the API never
     # starts against a schema that does not exist yet: a healthy database is

@@ -10,6 +10,7 @@ a full run, matching a leftover `policies.csv` instead of its own fixture.
 
 import asyncio
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from sqlalchemy import text
@@ -36,6 +37,17 @@ class RecordingQueue:
 
     def enqueue(self, task_name: str, *args: object) -> None:
         self.queued.append((task_name, list(args)))
+
+
+class BrokenQueue:
+    """A TaskQueue whose broker is unreachable.
+
+    Models the case the enqueue compensation exists for: the document row is
+    already committed when the queue refuses the task.
+    """
+
+    def enqueue(self, task_name: str, *args: object) -> None:
+        raise ConnectionError("broker unreachable")
 
 
 @pytest.fixture(autouse=True)
@@ -70,3 +82,18 @@ def clean_database() -> Iterator[None]:
         asyncio.run(_wipe())
 
     yield
+
+    # Tests stage real files, and before this existed they simply accumulated:
+    # an audit found 63 orphans left behind by earlier runs. The suite cleans up
+    # after itself for the same reason it wipes the tables -- leftovers make
+    # later assertions depend on run order.
+    _remove_staged_uploads(settings)
+
+
+def _remove_staged_uploads(settings: Settings) -> None:
+    """Delete staged uploads left by a test."""
+    directory = Path(settings.upload_storage_path)
+    if not directory.exists():
+        return
+    for path in directory.glob("*.upload"):
+        path.unlink(missing_ok=True)

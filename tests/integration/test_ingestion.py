@@ -25,7 +25,7 @@ from app.integrations.vector_store.pgvector_store import PgVectorStore
 from app.main import create_app
 from app.worker import _ingest
 from tests.conftest import skip_or_fail_without_database
-from tests.integration.conftest import RecordingQueue
+from tests.integration.conftest import BrokenQueue, RecordingQueue
 
 pytestmark = pytest.mark.integration
 
@@ -98,6 +98,12 @@ def _upload(client: TestClient, name: str, content: bytes, mime: str) -> dict[st
     assert response.status_code == 202, response.text
     body: dict[str, object] = response.json()
     return body
+
+
+def _staged_files() -> list[Path]:
+    """List staged uploads. Synchronous: filesystem work is blocking."""
+    directory = Path(Settings().upload_storage_path)
+    return sorted(directory.glob("*.upload")) if directory.exists() else []
 
 
 def _read_staged(path: Path) -> bytes:
@@ -274,3 +280,30 @@ def test_uploaded_documents_are_listed(client: TestClient) -> None:
     assert response.status_code == 200
     body = response.json()
     assert any(doc["filename"] == "listed_policy.txt" for doc in body["documents"])
+
+
+async def test_failed_enqueue_leaves_nothing_behind(client: TestClient) -> None:
+    """When the broker refuses the task, the upload is undone entirely.
+
+    Without this the client would get a 500 while a PENDING document and its
+    staged file remained for ever, with no worker that would ever look at them.
+    The reaper would eventually notice, but only after the stuck threshold and
+    only if it is running -- failing cleanly here is faster and honest.
+    """
+    client.app.state.task_queue = BrokenQueue()  # type: ignore[attr-defined]
+
+    response = client.post(
+        "/api/v1/documents/upload",
+        files={"file": ("doomed.txt", TRAVEL_POLICY, "text/plain")},
+    )
+
+    # 503, not 400: an unreachable broker is not the client's fault, and
+    # retrying the identical request is the right response.
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "queue_unavailable"
+
+    # Neither the row nor the file survives.
+    listing = client.get("/api/v1/documents").json()
+    assert not any(doc["filename"] == "doomed.txt" for doc in listing["documents"])
+
+    assert _staged_files() == []

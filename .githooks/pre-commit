@@ -1,13 +1,26 @@
 #!/usr/bin/env bash
 #
-# Runs the full check suite before every commit.
+# Runs the project checks before every commit.
 #
 # Lives in the repository rather than .git/hooks so it is versioned and survives
 # a fresh clone; `make hooks` points core.hooksPath here.
 #
-# Written because the rule "run the tests before committing" failed exactly the
-# way written rules do: the test that would have caught a broken change already
-# existed, and a single-file run was mistaken for a full one.
+# Two decisions worth stating.
+#
+# It delegates to make rather than listing the commands itself. An earlier
+# version copied them and immediately drifted: the hook typechecked `app
+# scripts` while the Makefile checked `app scripts consumer`, so consumer/ was
+# silently exempt from pre-commit -- the exact quiet divergence this hook exists
+# to prevent.
+#
+# It starts the database when the commit touches code. The invariants most worth
+# guarding (no transaction held across a model call, HNSW index present, cascade
+# deletes) can only be observed against a real PostgreSQL, and those tests skip
+# themselves when none is reachable. Letting the commit through on a yellow
+# warning would put the guarantee back on someone noticing a line of output --
+# which is what this whole mechanism was built to stop relying on. Documentation
+# -only commits skip the database, because needing Docker to fix a typo is the
+# kind of friction that gets a hook disabled.
 #
 # Escape hatch: git commit --no-verify.
 
@@ -23,38 +36,48 @@ RESET=$(tput sgr0 2>/dev/null || echo "")
 
 fail() {
     echo ""
-    echo "${RED}${BOLD}pre-commit: $1 failed${RESET}"
+    echo "${RED}${BOLD}pre-commit: $1${RESET}"
     echo "Fix it, or bypass deliberately with: git commit --no-verify"
     exit 1
 }
 
-echo "${BOLD}pre-commit: running checks${RESET}"
-
-uv run ruff check . || fail "ruff check"
-uv run ruff format --check . || fail "ruff format"
-uv run mypy app scripts || fail "mypy"
-uv run lint-imports || fail "import-linter"
-
-# Tests run into a temporary file so the skip count can be reported afterwards.
-test_output=$(mktemp)
-trap 'rm -f "$test_output"' EXIT
-
-if ! uv run pytest -q >"$test_output" 2>&1; then
-    cat "$test_output"
-    fail "pytest"
+# Anything that can change behaviour: source, dependencies, build or hook
+# configuration. Deliberately broad -- misclassifying a code change as
+# documentation is the failure that matters, and the cost of being wrong the
+# other way is six seconds.
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+if echo "$staged" | grep -qE '\.py$|^pyproject\.toml$|^uv\.lock$|^Makefile$|^\.githooks/|^alembic\.ini$'; then
+    touches_code=1
+else
+    touches_code=0
 fi
 
-# Integration tests skip themselves when no database is reachable. The commit is
-# still allowed -- requiring Docker to edit a README would be absurd -- but the
-# skip is stated loudly, because a silently reduced suite reads exactly like a
-# passing one.
-skipped=$(grep -oE '[0-9]+ skipped' "$test_output" | head -1 | grep -oE '[0-9]+' || echo 0)
-summary=$(tail -1 "$test_output")
-
-if [ "${skipped:-0}" -gt 0 ]; then
-    echo "${YELLOW}${BOLD}pre-commit: $skipped test(s) were SKIPPED${RESET}"
-    echo "${YELLOW}Integration tests need a database: make up && make migrate${RESET}"
-    echo "${YELLOW}They are not verifying anything in this commit.${RESET}"
+if [ "$touches_code" -eq 0 ]; then
+    echo "${BOLD}pre-commit: documentation-only commit, running checks without the database${RESET}"
+    make check || fail "checks failed"
+    echo "${GREEN}pre-commit: passed${RESET}"
+    exit 0
 fi
 
-echo "${GREEN}pre-commit: $summary${RESET}"
+echo "${BOLD}pre-commit: commit touches code, integration tests will run for real${RESET}"
+
+if ! docker info >/dev/null 2>&1; then
+    fail "Docker is not available, so the integration tests cannot run.
+Start Docker, or commit with --no-verify if this change genuinely cannot be verified."
+fi
+
+# Idempotent: `make up` returns immediately when the container is already
+# healthy, so this costs six seconds once per session and nothing afterwards.
+if ! make up >/dev/null 2>&1; then
+    fail "could not start PostgreSQL (see: make up)"
+fi
+
+if ! make migrate >/dev/null 2>&1; then
+    fail "could not apply migrations (see: make migrate)"
+fi
+
+# check-all runs the same lint, typecheck and boundary checks as check, then the
+# tests with --require-db, which turns a skipped integration test into a failure.
+make check-all || fail "checks failed"
+
+echo "${GREEN}pre-commit: passed with integration tests against a real database${RESET}"

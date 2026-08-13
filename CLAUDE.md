@@ -42,19 +42,41 @@ checks instead of relying on memory:
 
 | Mechanism | What it does | Where |
 |---|---|---|
-| Git pre-commit hook | Runs the full `make check` and refuses the commit on failure. Reports loudly when integration tests skipped for lack of a database. | `.githooks/pre-commit`, activated by `make hooks` |
+| Git pre-commit hook | Calls `make check` / `make check-all`; starts PostgreSQL itself when the commit touches code, so integration tests run for real instead of skipping. | `.githooks/pre-commit`, activated by `make hooks` |
 | Claude `PreToolUse` hook | Blocks `git commit` when `core.hooksPath` is unset — a hook sitting unactivated in the repo is worse than none, since it looks like protection. | `.claude/settings.json` |
 | Claude `PostToolUse` hook | Runs `ruff format` and `ruff check --fix` on every edited `.py` file. | `.claude/settings.json` |
 | import-linter | Enforces the layer rules below as three `forbidden` contracts. | `[tool.importlinter]` in `pyproject.toml` |
 
-The Claude commit hook deliberately does **not** repeat the checks: two six-second
-runs per commit is the kind of friction that gets switched off. The git hook does
-the work; the Claude one only guarantees it is installed.
+**The hook delegates to `make`, never copies it.** The first version listed the
+commands itself and drifted within a day: it typechecked `app scripts` while the
+Makefile checked `app scripts consumer`, quietly exempting `consumer/` from
+pre-commit — the exact divergence the hook exists to prevent.
+
+**A commit that touches code starts the database.** The invariants most worth
+guarding (no transaction held across a model call, HNSW index present, cascade
+deletes) exist only against a real PostgreSQL, and their tests skip themselves
+without one. Passing the commit on a yellow warning would put the guarantee back
+on someone noticing a line of output. Docs-only commits skip the database:
+needing Docker to fix a typo is the friction that gets hooks disabled. Without
+Docker, a code commit is refused rather than waved through.
 
 **Any new mechanism must be proven by breaking something.** Each of these was
 verified by introducing a real failure — a broken assertion, an unset
-`hooksPath`, a forbidden `import openai` — and confirming it was caught. A check
-that has never fired is indistinguishable from one that does not work.
+`hooksPath`, a forbidden `import openai`, a stopped database — and confirming it
+was caught. A check that has never fired is indistinguishable from one that does
+not work.
+
+Two limits worth knowing rather than discovering:
+
+- The Claude commit gate is **defence in depth, not a boundary**. It covers only
+  commits made through Claude Code, its `if` filter fails open, and it checks
+  that `core.hooksPath` is set — not that the hook file is present or unmodified.
+  The git hook is the real mechanism. The `if` field needs Claude Code ≥ 2.1.85;
+  on older versions it is ignored and the gate fires on every Bash call.
+- The formatter hook rewrites files **after** an edit and prints nothing. That is
+  intentional (formatting must never fail an edit), but it means `ruff check
+  --fix` applies safe fixes silently, and a subsequent `Edit` may miss its
+  `old_string` because the file changed underneath.
 
 ## Commands
 

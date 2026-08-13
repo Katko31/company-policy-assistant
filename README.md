@@ -53,9 +53,16 @@ works without Docker running.
 
 `make install` activates a versioned git hook (`.githooks/pre-commit`) that runs
 style, type, boundary and test checks before every commit and refuses the commit
-on failure. When integration tests skip for lack of a database it says so
-loudly, then lets the commit through — needing Docker to fix a typo would be
-absurd, but a quietly shrunken test suite looks exactly like a passing one.
+on failure.
+
+When the commit touches code, the hook **starts PostgreSQL itself** and runs the
+integration tests with `--require-db`, so they cannot silently skip. The
+invariants worth guarding — no transaction held across a model call, the HNSW
+index existing, cascade deletes — only exist against a real database. Six
+seconds once per session; nothing afterwards, since the check is idempotent.
+
+Documentation-only commits skip the database entirely: needing Docker to fix a
+typo is the kind of friction that gets a hook switched off.
 
 Bypass deliberately with `git commit --no-verify`. If hooks were never
 activated, run `make hooks`.

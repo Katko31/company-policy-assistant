@@ -99,5 +99,5 @@ test-integration:  ## Run integration tests, FAILING if the database is unavaila
 
 check: lint typecheck lint-imports test  ## Full check: style, types, boundaries, tests
 
-check-all: lint typecheck lint-imports  ## Full check that also requires a live database
-	uv run pytest --require-db -v
+check-all: lint typecheck lint-imports  ## Full check; integration tests must run, not skip
+	uv run pytest --require-db

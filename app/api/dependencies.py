@@ -91,7 +91,7 @@ def get_ingestion_service(
     return IngestionService(
         session=session,
         repository=DocumentRepository(session),
-        celery_app=request.app.state.celery_app,
+        task_queue=request.app.state.task_queue,
         settings=settings,
     )
 

@@ -19,23 +19,23 @@ from app.db.session import create_engine
 from tests.conftest import database_port_is_open
 
 
-class RecordingCelery:
-    """Stands in for the Celery app, capturing what would have been queued.
+class RecordingQueue:
+    """A TaskQueue that records instead of dispatching.
 
     Integration tests must not need a broker. Pointing them at a real Redis
     would make the suite depend on another service and, worse, make assertions
-    depend on a worker being up and fast enough -- the tests would pass or fail
-    on timing rather than on behaviour.
+    turn on whether a worker happened to be up and fast enough -- passing or
+    failing on timing rather than on behaviour.
 
-    Tests that need the work actually done call the task function directly,
-    which runs the same code the worker would.
+    Tests that need the work actually done call the task body directly, which
+    runs the same code the worker would.
     """
 
     def __init__(self) -> None:
         self.queued: list[tuple[str, list[object]]] = []
 
-    def send_task(self, name: str, args: list[object] | None = None, **_: object) -> None:
-        self.queued.append((name, list(args or [])))
+    def enqueue(self, task_name: str, *args: object) -> None:
+        self.queued.append((task_name, list(args)))
 
 
 @pytest.fixture(autouse=True)

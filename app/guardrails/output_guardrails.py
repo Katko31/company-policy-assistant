@@ -47,6 +47,23 @@ _POLICY_CLAIM = re.compile(
     re.I,
 )
 
+# Citation markers that leaked into the prose. The prompt asks for identifiers
+# in the `sources` field only, but a prompt is a request: models routinely write
+# "as stated in [source: chunk-1]" anyway. Those ids are internal and positional
+# -- meaningless to whoever reads the answer -- so they are stripped here rather
+# than left for the reader to puzzle over.
+# The leading `,?` matters: "The limit is 220 EUR, as stated in chunk-1." would
+# otherwise leave "220 EUR,." -- tidier than the marker, but still visibly wrong.
+_LEAKED_CITATION = re.compile(
+    r",?\s*[\[(]\s*source:\s*[^\])]*[\])]"  # [source: chunk-1] / (source: chunk-1)
+    r"|,?\s*\b(?:as\s+)?(?:stated|described|shown|noted|set\s+out)\s+in\s+chunk-\d+\b"
+    r"|,?\s*\b(?:per|see|from)\s+chunk-\d+\b"
+    r"|,?\s*\bchunk-\d+\b",
+    re.I,
+)
+# Punctuation left stranded once a marker between words is removed.
+_ORPHANED_SPACING = re.compile(r"\s+([.,;:])")
+
 
 class RawAnswer(BaseModel):
     """The structure the model is asked to produce."""
@@ -129,7 +146,7 @@ def validate_answer(
             extra={"rag_invented_source_count": len(invented)},
         )
 
-    answer = parsed.answer.strip()
+    answer = _strip_leaked_citations(parsed.answer)
 
     # An answer stating a rule without pointing at one is exactly the
     # confident-and-unverifiable output this system must not produce.
@@ -148,6 +165,20 @@ def validate_answer(
         sufficient_context=True,
         invented_sources=invented,
     )
+
+
+def _strip_leaked_citations(answer: str) -> str:
+    """Remove source identifiers the model wrote into the prose.
+
+    Only the text is cleaned; the parsed `sources` list is untouched, so
+    citations still resolve and are still checked. This exists because the
+    identifiers are positional labels for this request only -- "chunk-1" means
+    nothing to a reader, and leaving it in makes a correct answer look like a
+    templating bug.
+    """
+    cleaned = _LEAKED_CITATION.sub("", answer)
+    cleaned = _ORPHANED_SPACING.sub(r"\1", cleaned)
+    return cleaned.strip()
 
 
 def _parse(raw_text: str) -> RawAnswer | None:

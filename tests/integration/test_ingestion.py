@@ -25,7 +25,7 @@ from app.integrations.vector_store.pgvector_store import PgVectorStore
 from app.main import create_app
 from app.worker import _ingest
 from tests.conftest import skip_or_fail_without_database
-from tests.integration.conftest import RecordingCelery
+from tests.integration.conftest import RecordingQueue
 
 pytestmark = pytest.mark.integration
 
@@ -75,7 +75,7 @@ def client(request: pytest.FixtureRequest) -> Iterator[TestClient]:
     app = create_app()
     app.dependency_overrides[get_embedding_client] = _test_embedder
     with TestClient(app) as test_client:
-        test_client.app.state.celery_app = RecordingCelery()  # type: ignore[attr-defined]
+        test_client.app.state.task_queue = RecordingQueue()  # type: ignore[attr-defined]
         yield test_client
 
 
@@ -112,7 +112,7 @@ def _restore_staged(path: Path, content: bytes) -> None:
 
 async def _run_queued_task(client: TestClient) -> None:
     """Run the task the upload queued, as the worker would."""
-    recorder: RecordingCelery = client.app.state.celery_app  # type: ignore[attr-defined]
+    recorder: RecordingQueue = client.app.state.task_queue  # type: ignore[attr-defined]
     assert recorder.queued, "no task was queued"
     name, args = recorder.queued[-1]
     assert name == "ingest_document"
@@ -129,7 +129,7 @@ def test_upload_is_accepted_and_queued(client: TestClient) -> None:
     assert body["status"] == DocumentStatus.PENDING.value
     assert body["status_url"] == f"/api/v1/documents/{body['document_id']}"
 
-    recorder: RecordingCelery = client.app.state.celery_app  # type: ignore[attr-defined]
+    recorder: RecordingQueue = client.app.state.task_queue  # type: ignore[attr-defined]
     assert [name for name, _ in recorder.queued] == ["ingest_document"]
 
 
@@ -145,7 +145,7 @@ def test_unsupported_type_is_rejected_before_queueing(client: TestClient) -> Non
     )
 
     assert response.status_code == 400
-    recorder: RecordingCelery = client.app.state.celery_app  # type: ignore[attr-defined]
+    recorder: RecordingQueue = client.app.state.task_queue  # type: ignore[attr-defined]
     assert recorder.queued == []
 
 
@@ -236,7 +236,7 @@ async def test_reprocessing_does_not_duplicate_chunks(
     """
     body = _upload(client, "idempotency.txt", TRAVEL_POLICY, "text/plain")
 
-    recorder: RecordingCelery = client.app.state.celery_app  # type: ignore[attr-defined]
+    recorder: RecordingQueue = client.app.state.task_queue  # type: ignore[attr-defined]
     _, args = recorder.queued[-1]
     staged = Path(str(args[1]))
     content = _read_staged(staged)

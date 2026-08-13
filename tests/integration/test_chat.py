@@ -23,7 +23,7 @@ from app.integrations.llm.fake import FakeLLMClient
 from app.main import create_app
 from app.worker import _ingest
 from tests.conftest import skip_or_fail_without_database
-from tests.integration.conftest import RecordingCelery
+from tests.integration.conftest import RecordingQueue
 
 pytestmark = pytest.mark.integration
 
@@ -59,7 +59,7 @@ def client(request: pytest.FixtureRequest) -> Iterator[TestClient]:
     with TestClient(app) as test_client:
         # No broker in tests: uploads record what they would have queued, and
         # the indexed_client fixture runs that work directly.
-        test_client.app.state.celery_app = RecordingCelery()  # type: ignore[attr-defined]
+        test_client.app.state.task_queue = RecordingQueue()  # type: ignore[attr-defined]
         yield test_client
 
 
@@ -76,7 +76,7 @@ async def indexed_client(client: TestClient) -> TestClient:
     )
     assert response.status_code == 202, response.text
 
-    recorder: RecordingCelery = client.app.state.celery_app  # type: ignore[attr-defined]
+    recorder: RecordingQueue = client.app.state.task_queue  # type: ignore[attr-defined]
     _, args = recorder.queued[-1]
     await _ingest(
         uuid.UUID(str(args[0])),

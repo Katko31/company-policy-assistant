@@ -124,7 +124,10 @@ source_modules = [
     "app.repositories",
     "app.db",
 ]
-forbidden_modules = ["openai", "tenacity"]
+# celery and redis joined this list after the queue was found to be the one
+# outbound dependency not behind a protocol: IngestionService imported Celery
+# directly, and no contract could see it.
+forbidden_modules = ["openai", "tenacity", "celery", "redis"]
 
 [[tool.importlinter.contracts]]
 name = "Business logic depends on protocols, not concrete providers"

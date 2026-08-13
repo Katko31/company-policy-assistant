@@ -25,9 +25,15 @@ from typing import Any
 
 from celery import Celery
 from celery.signals import setup_logging as celery_setup_logging
+from sqlalchemy.exc import OperationalError
 
 from app.core.config import Settings, get_settings
-from app.core.exceptions import AppError, IngestionError
+from app.core.exceptions import (
+    AppError,
+    IngestionError,
+    LLMRateLimitError,
+    LLMTimeoutError,
+)
 from app.core.logging import get_logger, setup_logging
 from app.db.models import DocumentStatus
 from app.db.session import create_engine, create_session_factory, dispose_engine
@@ -80,17 +86,30 @@ def _configure_logging(**_: object) -> None:
     setup_logging(get_settings())
 
 
+MAX_TASK_RETRIES = 3
+
+# Failures worth another attempt at *task* level, on top of the per-call retries
+# inside the embedding client. Named by the types this code actually raises:
+# an earlier version listed the builtin ConnectionError and TimeoutError, which
+# nothing here produces -- the embedding client normalises rate limits into
+# LLMRateLimitError, and SQLAlchemy raises OperationalError. The retry was
+# configured, documented, and could never fire.
+RETRYABLE_TASK_ERRORS = (
+    LLMRateLimitError,
+    LLMTimeoutError,
+    # The database went away between transactions: worth one more attempt.
+    OperationalError,
+)
+
+
 @celery_app.task(
     name="ingest_document",
     bind=True,
-    # Retries are for infrastructure that might recover -- a database blip, a
-    # rate-limited embedding provider. A malformed PDF fails identically every
-    # time, so IngestionError is excluded below rather than retried.
-    autoretry_for=(ConnectionError, TimeoutError),
+    autoretry_for=RETRYABLE_TASK_ERRORS,
     retry_backoff=True,
     retry_backoff_max=60,
     retry_jitter=True,
-    max_retries=3,
+    max_retries=MAX_TASK_RETRIES,
 )
 def ingest_document(self: Any, document_id: str, stored_path: str) -> dict[str, Any]:
     """Extract, embed and index a previously uploaded file.
@@ -103,13 +122,26 @@ def ingest_document(self: Any, document_id: str, stored_path: str) -> dict[str, 
         A small summary; the authoritative state is the document row, which the
         client polls. The result backend is for debugging, not for the client.
     """
-    return asyncio.run(_ingest(uuid.UUID(document_id), Path(stored_path)))
+    # A retry is still coming, so the document must not be marked FAILED yet: a
+    # polling client would otherwise watch it flicker FAILED -> PROCESSING ->
+    # READY and reasonably conclude something is broken.
+    attempts_left = MAX_TASK_RETRIES - self.request.retries
+
+    return asyncio.run(
+        _ingest(
+            uuid.UUID(document_id),
+            Path(stored_path),
+            attempts_left=attempts_left,
+        )
+    )
 
 
 async def _ingest(
     document_id: uuid.UUID,
     stored_path: Path,
     embedding_client: EmbeddingClient | None = None,
+    *,
+    attempts_left: int = 0,
 ) -> dict[str, Any]:
     """Async body of the task.
 
@@ -121,6 +153,9 @@ async def _ingest(
             would call the paid service, which the specification forbids and
             which the API's dependency overrides cannot reach -- they apply to
             requests, and this code runs outside one.
+        attempts_left: Task retries still available. Used to decide whether a
+            failure is final: recording FAILED while another attempt is coming
+            would make the status flicker for a polling client.
     """
     settings = get_settings()
     engine = create_engine(settings)
@@ -169,8 +204,20 @@ async def _ingest(
                 await session.commit()
 
         except Exception as exc:
-            # Recorded in a separate, committed transaction -- the whole reason
-            # a FAILED status is meaningful again now that a worker owns it.
+            if _will_be_retried(exc, attempts_left):
+                logger.warning(
+                    "Processing failed; the task will be retried",
+                    extra={
+                        "document_id": str(document_id),
+                        "attempts_left": attempts_left,
+                        "detail": type(exc).__name__,
+                    },
+                )
+                raise
+
+            # Final failure, recorded in a separate committed transaction --
+            # the whole reason a FAILED status is meaningful now that a worker
+            # owns it rather than the rolled-back request.
             await _record_failure(factory, document_id, exc)
             raise
 
@@ -191,6 +238,15 @@ async def _ingest(
 
     finally:
         await dispose_engine(engine)
+
+
+def _will_be_retried(error: Exception, attempts_left: int) -> bool:
+    """Whether Celery will hand this task back for another attempt.
+
+    Mirrors `autoretry_for` deliberately: the decision has to be made here,
+    before the exception leaves the function, and Celery cannot be asked.
+    """
+    return attempts_left > 0 and isinstance(error, RETRYABLE_TASK_ERRORS)
 
 
 def _read_upload(stored_path: Path) -> bytes:

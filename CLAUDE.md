@@ -139,9 +139,18 @@ These are easy to break silently, so they are stated rather than implied.
 - **Each task owns its event loop and its resources.** Celery is synchronous, so
   a task calls `asyncio.run`; an engine or client created in another loop must
   never be reused across tasks.
-- **Retry only what can recover.** Connection and timeout errors are retried
-  with backoff; a malformed PDF fails identically every time and is recorded as
-  `FAILED` instead.
+- **Retry only what can recover, and name the types you actually raise.**
+  `RETRYABLE_TASK_ERRORS` lists `LLMRateLimitError`, `LLMTimeoutError` and
+  SQLAlchemy's `OperationalError`. An earlier version listed the builtin
+  `ConnectionError` and `TimeoutError`, which nothing in this code path raises
+  -- the retry was configured, documented, and could never fire.
+  `_will_be_retried` mirrors `autoretry_for`, and a test asserts the two agree:
+  if they drift, a document is either marked `FAILED` while a retry is still
+  coming (the status flickers for a polling client) or never marked at all.
+- **Queue access goes through `TaskQueue`**, like every other outbound
+  dependency. `IngestionService` used to import Celery directly -- the one hole
+  in the boundary this project cares about most, and invisible to the contracts
+  until `celery` and `redis` joined the forbidden list.
 
 ## Transaction conventions
 
@@ -397,6 +406,13 @@ verifiable state.
   semaphore slot for far longer than `llm_request_timeout_seconds` suggests.
   There is no overall per-request budget yet. Tune them together, and treat a
   raised retry count as a concurrency change too.
+- **A failed enqueue orphans a PENDING document.** The row is committed and the
+  file staged before `send_task`; if Redis is unreachable the client gets a 500
+  and the document stays `PENDING` for ever, with its staged file on disk.
+  Redis also runs without persistence, so a restart drops queued tasks with the
+  same result. There is no reaper and no reprocess endpoint — recovering means
+  deleting the row by hand. Worth building when this is more than a local demo:
+  a periodic sweep that re-queues `PENDING` documents older than a few minutes.
 - **429 backoff ignores `Retry-After`.** The provider often states how long to
   wait; pure exponential jitter can retry sooner and be rejected again. Worth
   honouring the header when this path sees real load.

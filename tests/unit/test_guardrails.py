@@ -208,6 +208,45 @@ class TestOutputGuardrails:
         assert result.answer == INSUFFICIENT_CONTEXT_ANSWER
         assert not result.sufficient_context
 
+    @pytest.mark.parametrize(
+        ("raw_answer", "expected"),
+        [
+            (
+                "A receipt is required above 25 EUR [source: chunk-1].",
+                "A receipt is required above 25 EUR.",
+            ),
+            (
+                "The limit is 220 EUR, as stated in chunk-1.",
+                "The limit is 220 EUR.",
+            ),
+            (
+                "Approval is needed (source: chunk-1) before the stay.",
+                "Approval is needed before the stay.",
+            ),
+            (
+                "The limit is 220 EUR per night.",
+                "The limit is 220 EUR per night.",
+            ),
+        ],
+    )
+    def test_citation_markers_are_stripped_from_the_prose(
+        self, raw_answer: str, expected: str
+    ) -> None:
+        """Source ids belong in `sources`, never in the text a person reads.
+
+        The prompt asks for this, but a prompt is a request: gpt-4o-mini wrote
+        "as stated in [source: chunk-1]" into a real answer. The identifiers are
+        positional labels for one request, so they mean nothing to a reader and
+        make a correct answer look like a templating bug.
+        """
+        result = validate_answer(
+            _model_json(raw_answer, ["chunk-1"]), [_passage()], context_was_empty=False
+        )
+
+        assert result.answer == expected
+        # The citation itself survives: only the prose is cleaned.
+        assert len(result.cited_passages) == 1
+
     def test_model_admitting_insufficiency_is_respected(self) -> None:
         raw = _model_json("The documents do not cover parking.", [], sufficient=False)
 

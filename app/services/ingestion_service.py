@@ -17,13 +17,13 @@ Order matters in the failure cases, and there are two worth naming:
 import uuid
 from pathlib import Path
 
-from celery import Celery
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.exceptions import IngestionError
 from app.core.logging import get_logger
 from app.db.models import Document
+from app.integrations.tasks.base import TaskQueue
 from app.repositories.document_repository import DocumentRepository
 from app.services.extraction import detect_content_type
 
@@ -38,12 +38,12 @@ class IngestionService:
         *,
         session: AsyncSession,
         repository: DocumentRepository,
-        celery_app: Celery,
+        task_queue: TaskQueue,
         settings: Settings,
     ) -> None:
         self._session = session
         self._repository = repository
-        self._celery = celery_app
+        self._queue = task_queue
         self._settings = settings
 
     async def accept_upload(
@@ -75,10 +75,7 @@ class IngestionService:
         # Committed before queueing: a worker must never find the row missing.
         await self._session.commit()
 
-        self._celery.send_task(
-            "ingest_document",
-            args=[str(document.id), str(stored_path)],
-        )
+        self._queue.enqueue("ingest_document", str(document.id), str(stored_path))
 
         logger.info(
             "Upload accepted and queued",

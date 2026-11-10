@@ -22,7 +22,7 @@ Original specification: `description.odt`.
 ## Where things stand
 
 Steps 1–5 are done and verified against real infrastructure. **Step 6, Kinesis
-events, is next.** 208 tests pass, and the pre-commit hook starts PostgreSQL
+events, is next.** 211 tests pass, and the pre-commit hook starts PostgreSQL
 itself for any commit touching code.
 
 Between steps 5 and 6 the provider moved from Azure OpenAI (access lost) to the
@@ -32,6 +32,17 @@ returns the 220 EUR limit and the approval rule with two citations in ~2.4 s,
 an unrelated question returns `sufficient_context: false` without a model
 call, and an injection is rejected with 422. Re-measured scores confirm 0.22:
 relevant passages 0.33–0.61, unrelated questions at most 0.11.
+
+Fixes made in the same session:
+
+- `rag_rejected_by_threshold` was always 0. The pipeline passed the threshold
+  to `PgVectorStore.search`, which filters in Python *after* the LIMIT -- no
+  database work saved, but the context guardrail then saw a pre-filtered list.
+  The pipeline now searches with `min_similarity=-inf` -- not 0.0, because
+  cosine similarity ranges over [-1, 1] and 0.0 still drops passages pointing
+  away from the query -- so `build_context` is the threshold's only owner.
+  `RagResult.rejected_by_threshold` carries the count for the step 6 events.
+  Verified live: an unrelated question reports 4 of 4 rejected.
 
 Two operational notes that cost time when forgotten:
 

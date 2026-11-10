@@ -63,6 +63,7 @@ class RagResult:
     input_tokens: int = 0
     output_tokens: int = 0
     retrieved_count: int = 0
+    rejected_by_threshold: int = 0
     latency_ms: int = 0
     llm_latency_ms: int = 0
     retry_count: int = 0
@@ -126,11 +127,15 @@ class RagPipeline:
         chunks = await self._store.search(
             query_vector,
             limit=self._settings.retrieval_top_k,
-            # The floor is applied here rather than after retrieval so the
-            # database returns less data, but the context guardrail re-checks
-            # it: the store is an interface, and another implementation might
-            # not honour the argument.
-            min_similarity=self._settings.similarity_threshold,
+            # No floor here: the threshold has one owner, `build_context`. The
+            # store applies `min_similarity` in Python *after* the LIMIT, so
+            # filtering there saves no database work at all -- it only hides
+            # what was cut, and the guardrail then reported 0 rejections for
+            # every request. The top_k rows are fetched either way.
+            # Negative infinity, not 0.0: cosine similarity ranges over
+            # [-1, 1], so 0.0 would still drop passages pointing away from the
+            # query, and -1.0 can miss an exactly opposite vector to rounding.
+            min_similarity=float("-inf"),
         )
 
         # End the read transaction before any network work. A SELECT opens one
@@ -166,6 +171,7 @@ class RagPipeline:
                 request_id=request_id,
                 model=self._llm.model_name,
                 retrieved_count=0,
+                rejected_by_threshold=context.rejected_by_threshold,
                 latency_ms=int((time.perf_counter() - started) * 1000),
             )
 
@@ -194,6 +200,7 @@ class RagPipeline:
             extra={
                 "request_id": str(request_id),
                 "rag_retrieved_chunks": len(context.passages),
+                "rag_rejected_by_threshold": context.rejected_by_threshold,
                 "rag_sufficient_context": validated.sufficient_context,
                 "rag_cited_sources": len(validated.cited_passages),
                 "llm_input_tokens": response.input_tokens,
@@ -213,6 +220,7 @@ class RagPipeline:
             input_tokens=response.input_tokens,
             output_tokens=response.output_tokens,
             retrieved_count=len(context.passages),
+            rejected_by_threshold=context.rejected_by_threshold,
             latency_ms=total_ms,
             llm_latency_ms=response.latency_ms,
             retry_count=response.retry_count,

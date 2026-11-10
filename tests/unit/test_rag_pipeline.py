@@ -179,6 +179,48 @@ class TestRagPipeline:
         assert llm.calls == 0
         assert not result.sufficient_context
 
+    async def test_threshold_rejections_are_counted(self) -> None:
+        """Passages cut by the threshold must be visible, not silently absent.
+
+        The store can filter by similarity itself, and once did: the context
+        guardrail then received an already-filtered list and reported 0
+        rejections for every request, including an unrelated question whose
+        every candidate fell below the threshold. That number feeds the
+        empty-retrieval analysis -- "nothing found" and "found, but too weak"
+        call for different fixes.
+        """
+        llm = _CountingLLM()
+        chunks = [_chunk("Hotel limit 220 EUR", 0.7), _chunk("Barely related", 0.1)]
+
+        result = await _pipeline(chunks, llm=llm).answer("What is the hotel limit?")
+
+        assert result.retrieved_count == 1
+        assert result.rejected_by_threshold == 1
+
+    async def test_rejections_are_counted_when_nothing_survives(self) -> None:
+        """The case that matters most: empty context, model never called."""
+        llm = _CountingLLM()
+        chunks = [_chunk("Unrelated", 0.1), _chunk("Also unrelated", 0.05)]
+
+        result = await _pipeline(chunks, llm=llm).answer("What is the capital of Brazil?")
+
+        assert llm.calls == 0
+        assert result.empty_retrieval
+        assert result.rejected_by_threshold == 2
+
+    async def test_negative_similarity_is_counted_too(self) -> None:
+        """Cosine similarity ranges over [-1, 1], not [0, 1].
+
+        A floor of 0.0 passed to the store looks like "no filter" but silently
+        drops every passage pointing away from the query, so they never reach
+        the guardrail that counts them.
+        """
+        chunks = [_chunk("Opposite direction", -0.2), _chunk("Unrelated", 0.05)]
+
+        result = await _pipeline(chunks).answer("What is the capital of Brazil?")
+
+        assert result.rejected_by_threshold == 2
+
     async def test_rejected_question_does_no_work(self) -> None:
         """Guardrail violations stop before embedding or retrieval is paid for."""
         store_pipeline = _pipeline([_chunk("text", 0.9)])

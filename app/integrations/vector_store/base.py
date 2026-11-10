@@ -31,7 +31,11 @@ class RetrievedChunk:
     text: str
     page: int | None
     similarity: float
-    """Cosine similarity in [0, 1], where 1 means identical direction.
+    """Cosine similarity in [-1, 1], where 1 means identical direction.
+
+    Negative values are real: a passage pointing away from the query scores
+    below zero. A `min_similarity` of 0.0 is therefore a filter, not "no
+    filter" -- pass negative infinity to get every candidate.
 
     Exposed as similarity rather than distance because the configured threshold
     is expressed that way: "at least this similar" is the question the guardrail

@@ -479,7 +479,7 @@ verifiable state.
 | Embedding size | 1536 for both providers, matching `text-embedding-3-small`, so the schema survives a provider switch. |
 | Secrets | `.env` + `.gitignore` + deny rules + `SecretStr`. SOPS/age only if the project moves to a shared repository. |
 | Scope | All six phases of the specification, split into nine verifiable steps. |
-| Git | Initialised on `main`. Commits only when the user asks. |
+| Git | Initialised on `main`. Remote `origin` is a **private** GitHub repository, `git@github.com:Katko31/company-policy-assistant.git`, over SSH (`gh` is not installed). Commits only when the user asks, and pushes only when the user asks — a commit is not a push. Before the first push the whole history was scanned for secrets: only `.env.example` with placeholders was ever committed. |
 | Async ingestion | Celery + Redis, done in step 5. The original specification banned both; its author revised that decision, so this is a deliberate change of scope rather than an oversight. The Kafka ban still stands — event streaming uses Kinesis. |
 | `DocumentStatus` | All four values are live. They were narrowed to `READY` alone while ingestion was synchronous, because unreachable states invite checks that can never fire, and returned in step 5 with the worker that produces them. |
 

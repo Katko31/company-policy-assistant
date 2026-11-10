@@ -26,6 +26,8 @@ htmlcov/
 data/
 *.parquet
 *.duckdb
+# Celery Beat's local scheduler state; shelve may add .db/.dir/.dat/.bak files.
+celerybeat-schedule*
 
 # --- Editors and OS ---
 .idea/

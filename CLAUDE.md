@@ -22,7 +22,7 @@ Original specification: `description.odt`.
 ## Where things stand
 
 Steps 1–5 are done and verified against real infrastructure. **Step 6, Kinesis
-events, is next.** 211 tests pass, and the pre-commit hook starts PostgreSQL
+events, is next.** 214 tests pass, and the pre-commit hook starts PostgreSQL
 itself for any commit touching code.
 
 Between steps 5 and 6 the provider moved from Azure OpenAI (access lost) to the
@@ -43,6 +43,11 @@ Fixes made in the same session:
   away from the query -- so `build_context` is the threshold's only owner.
   `RagResult.rejected_by_threshold` carries the count for the step 6 events.
   Verified live: an unrelated question reports 4 of 4 rejected.
+- `make seed` existed only in this file. It now uploads `sample_data/` through
+  the API, waits until each document is ready, and skips names already loaded
+  (there is no delete endpoint, and a second copy would double every passage).
+  It walks every page of the listing: reading only the first would miss an
+  older sample once the table outgrows a page and upload it again.
 
 Two operational notes that cost time when forgotten:
 
@@ -50,8 +55,8 @@ Two operational notes that cost time when forgotten:
   the key. `make check-provider` makes one call of each kind and says which.
   API billing is separate from a ChatGPT subscription.
 - Integration tests wipe `documents` and `conversations` and delete staged
-  uploads. After a test run the database is empty, so re-upload the sample files
-  before trying a question by hand.
+  uploads. After a test run the database is empty, so run `make seed` (with
+  `make dev` and `make worker` up) before trying a question by hand.
 
 ## Conventions
 

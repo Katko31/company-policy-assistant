@@ -162,7 +162,7 @@ async def _ingest(
         document_id: Row to fill in.
         stored_path: Where the API staged the bytes.
         embedding_client: Override for tests. The worker builds its own from
-            configuration; without this seam a test run with LLM_PROVIDER=azure
+            configuration; without this seam a test run with LLM_PROVIDER=openai
             would call the paid service, which the specification forbids and
             which the API's dependency overrides cannot reach -- they apply to
             requests, and this code runs outside one.

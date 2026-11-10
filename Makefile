@@ -84,7 +84,7 @@ beat:  ## Run the scheduler that triggers the recovery sweep
 sweep:  ## Run one recovery sweep now, without waiting for the schedule
 	uv run python -c "from app.worker import recover_stranded_documents as t; print(t())"
 
-check-provider:  ## Verify the configured LLM provider works (never prints the key)
+check-provider:  ## Verify the LLM provider with one real embedding and chat call (billed, under a cent; never prints the key)
 	uv run python -m scripts.check_provider
 
 # --- Quality ---

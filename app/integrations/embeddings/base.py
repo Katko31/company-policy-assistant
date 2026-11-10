@@ -1,7 +1,7 @@
 """Embedding provider interface.
 
 Business logic depends on this protocol and never on a vendor SDK, which is what
-lets the fake and the Azure implementation be swapped by changing one setting.
+lets the fake and the OpenAI implementation be swapped by changing one setting.
 
 A Protocol rather than an abstract base class: implementations do not inherit
 from anything, so an adapter cannot accidentally acquire behaviour from a base

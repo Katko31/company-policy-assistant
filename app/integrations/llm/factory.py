@@ -14,13 +14,13 @@ logger = get_logger(__name__)
 def create_llm_client(settings: Settings) -> LLMClient:
     """Build the chat client for the configured provider.
 
-    The Azure module is imported lazily so local development never needs the
+    The OpenAI module is imported lazily so local development never needs the
     vendor SDK to import cleanly.
     """
-    if settings.llm_provider is LLMProvider.AZURE:
-        from app.integrations.llm.azure import AzureLLMClient
+    if settings.llm_provider is LLMProvider.OPENAI:
+        from app.integrations.llm.openai_client import OpenAILLMClient
 
-        client: LLMClient = AzureLLMClient(settings)
+        client: LLMClient = OpenAILLMClient(settings)
     else:
         client = FakeLLMClient()
 

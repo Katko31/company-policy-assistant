@@ -50,7 +50,7 @@ flights,Economy class for short journeys,No extra cost
 def _test_embedder() -> FakeEmbeddingClient:
     """The embedder these tests use, regardless of how .env is configured.
 
-    Never the configured provider: with LLM_PROVIDER=azure the suite would call
+    Never the configured provider: with LLM_PROVIDER=openai the suite would call
     the real service on every run, which the specification forbids and which
     bills the developer for running tests.
     """

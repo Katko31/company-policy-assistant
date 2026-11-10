@@ -9,7 +9,7 @@ that happens to exercise the contradiction, which is slower to diagnose, wastes
 whatever work preceded it, and reaches the user as an opaque 500.
 """
 
-from app.core.config import Settings
+from app.core.config import LLMProvider, Settings
 from app.core.exceptions import ConfigurationError
 from app.core.logging import get_logger
 from app.db.models import EMBEDDING_DIMENSIONS as SCHEMA_EMBEDDING_DIMENSIONS
@@ -49,6 +49,66 @@ def verify_embedding_dimensions(settings: Settings) -> None:
     )
 
 
+# Width each known model returns when not asked for a specific one. Only these
+# can be checked; an unlisted model is trusted, and a wrong width is still
+# caught by the adapter's size check -- just later, on the first call.
+NATIVE_EMBEDDING_WIDTHS = {
+    "text-embedding-ada-002": 1536,
+    "text-embedding-3-small": 1536,
+    "text-embedding-3-large": 3072,
+}
+
+# Models that reject the `dimensions` parameter outright.
+MODELS_WITHOUT_DIMENSIONS_PARAMETER = frozenset({"text-embedding-ada-002"})
+
+
+def verify_embedding_model_width(settings: Settings) -> None:
+    """Ensure the embedding model can actually return the configured width.
+
+    Two settings decide it together, and each is valid alone:
+
+      - ada-002 with OPENAI_EMBEDDING_SEND_DIMENSIONS=true: the model rejects
+        the parameter, so every embedding call fails with a 400;
+      - 3-large with OPENAI_EMBEDDING_SEND_DIMENSIONS=false: it returns its
+        native 3072, and every batch fails the size check.
+
+    Either way ingestion fails on the first upload, after the request has been
+    accepted, instead of here.
+
+    Raises:
+        ConfigurationError: The model cannot produce vectors of this width.
+    """
+    if settings.llm_provider is not LLMProvider.OPENAI:
+        return
+
+    model = settings.openai_embedding_model
+    width = settings.embedding_dimensions
+
+    if settings.openai_embedding_send_dimensions:
+        if model in MODELS_WITHOUT_DIMENSIONS_PARAMETER:
+            raise ConfigurationError(
+                f"{model} does not accept a requested vector width",
+                detail=(
+                    "Set OPENAI_EMBEDDING_SEND_DIMENSIONS=false: this model rejects "
+                    "the dimensions parameter, so every embedding call would fail."
+                ),
+            )
+        return
+
+    native = NATIVE_EMBEDDING_WIDTHS.get(model)
+    if native is None or native == width:
+        return
+
+    raise ConfigurationError(
+        f"{model} returns {native}-dimensional vectors, not {width}",
+        detail=(
+            "With OPENAI_EMBEDDING_SEND_DIMENSIONS=false the model answers at its "
+            "native width, which does not fit the column. Set it to true so the "
+            f"model is asked for {width} dimensions."
+        ),
+    )
+
+
 def verify_reaper_threshold(settings: Settings) -> None:
     """Ensure the recovery sweep cannot re-queue documents still being processed.
 
@@ -84,6 +144,7 @@ def verify_reaper_threshold(settings: Settings) -> None:
 def run_startup_checks(settings: Settings) -> None:
     """Run every consistency check. Called from `lifespan`."""
     verify_embedding_dimensions(settings)
+    verify_embedding_model_width(settings)
     verify_reaper_threshold(settings)
     logger.info(
         "Startup checks passed",

@@ -18,7 +18,7 @@ dependencies = [
     "pypdf>=5.1",
     # Required by FastAPI to parse multipart file uploads.
     "python-multipart>=0.0.20",
-    # Official async client, used only by the Azure adapter.
+    # Official async client, used only by the OpenAI adapters.
     "openai>=1.59",
     "tenacity>=9.0",
     # Asynchronous ingestion: Celery workers with Redis as broker and backend.
@@ -144,9 +144,10 @@ source_modules = [
     "app.api.routes",
 ]
 forbidden_modules = [
-    "app.integrations.llm.azure",
+    "app.integrations.llm.openai_client",
     "app.integrations.llm.fake",
-    "app.integrations.embeddings.azure",
+    "app.integrations.embeddings.openai_client",
+    "app.integrations.openai_common",
     "app.integrations.embeddings.fake",
 ]
 

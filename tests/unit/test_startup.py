@@ -4,13 +4,16 @@ These cover mistakes that per-field validation cannot: each setting is valid on
 its own, and only the combination is wrong.
 """
 
+from typing import Any
+
 import pytest
 
-from app.core.config import Settings
+from app.core.config import LLMProvider, Settings
 from app.core.exceptions import ConfigurationError
 from app.core.startup import (
     run_startup_checks,
     verify_embedding_dimensions,
+    verify_embedding_model_width,
     verify_reaper_threshold,
 )
 from app.db.models import EMBEDDING_DIMENSIONS
@@ -93,4 +96,69 @@ class TestReaperThreshold:
         )
 
         with pytest.raises(ConfigurationError):
+            run_startup_checks(settings)
+
+
+class TestEmbeddingModelWidth:
+    """The model and OPENAI_EMBEDDING_SEND_DIMENSIONS must agree with the column."""
+
+    @staticmethod
+    def _settings(**overrides: Any) -> Settings:
+        base: dict[str, Any] = {
+            "_env_file": None,
+            "llm_provider": LLMProvider.OPENAI,
+            "openai_api_key": "test-key",
+        }
+        base.update(overrides)
+        return Settings(**base)
+
+    def test_default_configuration_passes(self) -> None:
+        """3-large asked for 1536: the configuration verified against the live API."""
+        verify_embedding_model_width(self._settings())
+
+    def test_ada_with_requested_width_is_rejected(self) -> None:
+        """ada-002 rejects the parameter: every call would be a 400."""
+        settings = self._settings(openai_embedding_model="text-embedding-ada-002")
+
+        with pytest.raises(ConfigurationError, match="does not accept"):
+            verify_embedding_model_width(settings)
+
+    def test_ada_without_requested_width_passes(self) -> None:
+        """Its native width is 1536, which is exactly the column."""
+        settings = self._settings(
+            openai_embedding_model="text-embedding-ada-002",
+            openai_embedding_send_dimensions=False,
+        )
+
+        verify_embedding_model_width(settings)
+
+    def test_large_model_at_native_width_is_rejected(self) -> None:
+        """Without truncation 3-large returns 3072, and every batch would fail."""
+        settings = self._settings(openai_embedding_send_dimensions=False)
+
+        with pytest.raises(ConfigurationError, match="3072"):
+            verify_embedding_model_width(settings)
+
+    def test_unknown_model_is_trusted(self) -> None:
+        """Nothing to check against; the adapter's size check still applies."""
+        settings = self._settings(
+            openai_embedding_model="some-future-embedding-model",
+            openai_embedding_send_dimensions=False,
+        )
+
+        verify_embedding_model_width(settings)
+
+    def test_fake_provider_is_not_checked(self) -> None:
+        """OpenAI model settings mean nothing when they are not in use."""
+        settings = self._settings(
+            llm_provider=LLMProvider.FAKE,
+            openai_embedding_model="text-embedding-ada-002",
+        )
+
+        verify_embedding_model_width(settings)
+
+    def test_startup_runs_this_check(self) -> None:
+        settings = self._settings(openai_embedding_send_dimensions=False)
+
+        with pytest.raises(ConfigurationError, match="3072"):
             run_startup_checks(settings)

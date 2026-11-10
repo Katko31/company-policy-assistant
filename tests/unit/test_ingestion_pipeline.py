@@ -103,7 +103,7 @@ async def test_no_database_work_precedes_embedding() -> None:
 
     Touching the database first would open a transaction that then stays `idle
     in transaction` for the whole embedding phase -- seconds locally, minutes
-    against Azure for a large document. That exceeds
+    against a real provider for a large document. That exceeds
     idle_in_transaction_session_timeout, so PostgreSQL kills the session
     mid-ingestion, and until then a pooled connection is held doing nothing but
     waiting on the network.

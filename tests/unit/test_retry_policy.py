@@ -38,7 +38,7 @@ class TestNotRetryable:
         assert is_retryable(error) is False
 
     def test_permission_denied(self) -> None:
-        """403 from Azure usually means a network ACL, which a retry cannot fix."""
+        """403 means no access to the model or a network rule; a retry cannot fix it."""
         error = PermissionDeniedError("blocked", response=_response(403), body=None)
 
         assert is_retryable(error) is False

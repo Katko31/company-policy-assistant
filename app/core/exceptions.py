@@ -1,7 +1,7 @@
 """Domain exceptions and their translation into HTTP responses.
 
 Core principle: only text we wrote ourselves reaches the client. Errors from
-external providers (Azure, AWS) are normalised into the exceptions defined here,
+external providers (OpenAI, AWS) are normalised into the exceptions defined here,
 so a caller never sees a vendor traceback, a deployment name, or a fragment of a
 key that happened to end up in an error message.
 
@@ -40,7 +40,7 @@ class AppError(Exception):
 
 
 class ConfigurationError(AppError):
-    """The application is misconfigured (for example, Azure selected with no key)."""
+    """The application is misconfigured (for example, OpenAI selected with no key)."""
 
     status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
     error_code = "configuration_error"

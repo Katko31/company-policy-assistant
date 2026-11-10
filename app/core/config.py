@@ -35,11 +35,11 @@ class LLMProvider(StrEnum):
     """Provider for chat completions and embeddings.
 
     FAKE is a deterministic local implementation that needs neither network
-    access nor credentials. AZURE is the real Azure OpenAI service.
+    access nor credentials. OPENAI is the OpenAI platform API.
     """
 
     FAKE = "fake"
-    AZURE = "azure"
+    OPENAI = "openai"
 
 
 class Settings(BaseSettings):
@@ -49,7 +49,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
-        # Nested settings can be provided as AZURE__API_KEY if groups are needed.
+        # Nested settings can be provided as GROUP__FIELD if groups are needed.
         env_nested_delimiter="__",
     )
 
@@ -88,13 +88,13 @@ class Settings(BaseSettings):
     # --- Provider selection ---
     llm_provider: LLMProvider = LLMProvider.FAKE
 
-    # --- Azure OpenAI ---
-    # Empty defaults: these are not needed with the FAKE provider.
-    azure_openai_endpoint: str = ""
-    azure_openai_api_key: SecretStr = SecretStr("")
-    azure_openai_api_version: str = "2024-10-21"
-    azure_chat_deployment: str = ""
-    azure_embedding_deployment: str = ""
+    # --- OpenAI ---
+    # The key defaults to empty because the FAKE provider needs none; the
+    # adapters refuse to start without it. Model names have real defaults:
+    # unlike Azure deployment names, they are the same for every account.
+    openai_api_key: SecretStr = SecretStr("")
+    openai_chat_model: str = "gpt-4o-mini"
+    openai_embedding_model: str = "text-embedding-3-large"
 
     # --- Embeddings ---
     # 1536 matches text-embedding-3-small, and is also what larger models are
@@ -109,7 +109,7 @@ class Settings(BaseSettings):
     # leading coordinates meaningful on their own), so 3-large can be truncated
     # to 1536 and still outperform 3-small at the same width. The older
     # text-embedding-ada-002 rejects the parameter -- set this to false for it.
-    azure_embedding_send_dimensions: bool = True
+    openai_embedding_send_dimensions: bool = True
 
     # --- External call behaviour ---
     llm_request_timeout_seconds: float = Field(default=30.0, gt=0)

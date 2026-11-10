@@ -11,7 +11,7 @@ transaction write the document and its chunks.
 The reason is that embedding is slow and remote. Creating the document row first
 would flush, opening a transaction, and the connection would then sit `idle in
 transaction` for the entire embedding phase -- seconds with the fake provider,
-potentially minutes with Azure for a large document. That trips the
+potentially minutes with a real provider for a large document. That trips the
 `idle_in_transaction_session_timeout` configured in step 2, so PostgreSQL kills
 the session mid-ingestion, and until it does the connection is held out of a
 pool of fifteen while doing nothing but waiting on the network.

@@ -1,4 +1,4 @@
-"""Azure OpenAI chat completions.
+"""OpenAI chat completions.
 
 Everything here exists to keep one slow, unreliable, metered dependency from
 destabilising the service:
@@ -8,8 +8,8 @@ destabilising the service:
     the local connection pool;
   - retries with exponential backoff and jitter, but only for failures that can
     actually succeed on a second attempt;
-  - vendor errors normalised into domain exceptions, so no caller learns the
-    deployment name and no client sees a provider traceback.
+  - vendor errors normalised into domain exceptions, so no caller learns
+    provider internals and no client sees a provider traceback.
 
 `max_retries=0` on the SDK client is deliberate: the SDK has its own retry
 logic, and leaving it on would multiply attempts (its retries inside ours) while
@@ -24,7 +24,6 @@ from openai import (
     APIConnectionError,
     APIStatusError,
     APITimeoutError,
-    AsyncAzureOpenAI,
     AuthenticationError,
     BadRequestError,
     PermissionDeniedError,
@@ -50,48 +49,41 @@ from app.core.exceptions import (
 )
 from app.core.logging import get_logger
 from app.integrations.llm.base import LLMResponse, PromptMessage
+from app.integrations.openai_common import build_client
 from app.integrations.retry import is_retryable
 
 logger = get_logger(__name__)
 
 
-class AzureLLMClient:
-    """Chat completions backed by an Azure OpenAI deployment."""
+class OpenAILLMClient:
+    """Chat completions backed by the OpenAI platform API."""
 
     def __init__(self, settings: Settings) -> None:
-        endpoint = settings.azure_openai_endpoint
-        api_key = settings.azure_openai_api_key.get_secret_value()
-        deployment = settings.azure_chat_deployment
+        api_key = settings.openai_api_key.get_secret_value()
+        model = settings.openai_chat_model
 
         missing = [
             name
             for name, value in (
-                ("AZURE_OPENAI_ENDPOINT", endpoint),
-                ("AZURE_OPENAI_API_KEY", api_key),
-                ("AZURE_CHAT_DEPLOYMENT", deployment),
+                ("OPENAI_API_KEY", api_key),
+                ("OPENAI_CHAT_MODEL", model),
             )
             if not value
         ]
         if missing:
             raise ConfigurationError(
-                "Azure chat is selected but not configured",
+                "OpenAI chat is selected but not configured",
                 detail=f"missing settings: {', '.join(missing)}",
             )
 
-        self._deployment = deployment
+        self._model = model
         self._max_retries = settings.llm_max_retries
-        self._client = AsyncAzureOpenAI(
-            azure_endpoint=endpoint,
-            api_key=api_key,
-            api_version=settings.azure_openai_api_version,
-            timeout=settings.llm_request_timeout_seconds,
-            max_retries=0,  # retries are owned by this class, see module docstring
-        )
+        self._client = build_client(settings, api_key)
         self._semaphore = asyncio.Semaphore(settings.llm_max_concurrency)
 
     @property
     def model_name(self) -> str:
-        return self._deployment
+        return self._model
 
     async def generate(
         self,
@@ -101,7 +93,7 @@ class AzureLLMClient:
         max_output_tokens: int | None = None,
         json_mode: bool = False,
     ) -> LLMResponse:
-        """Call the deployment, retrying transient failures."""
+        """Call the model, retrying transient failures."""
         payload = cast(
             "list[ChatCompletionMessageParam]",
             [{"role": message.role.value, "content": message.content} for message in messages],
@@ -141,7 +133,7 @@ class AzureLLMClient:
 
         result = LLMResponse(
             text=choice.message.content or "",
-            model=self._deployment,
+            model=self._model,
             input_tokens=usage.prompt_tokens if usage else 0,
             output_tokens=usage.completion_tokens if usage else 0,
             latency_ms=latency_ms,
@@ -154,7 +146,7 @@ class AzureLLMClient:
         logger.info(
             "LLM call completed",
             extra={
-                "llm_model": self._deployment,
+                "llm_model": self._model,
                 "llm_input_tokens": result.input_tokens,
                 "llm_output_tokens": result.output_tokens,
                 "llm_latency_ms": result.latency_ms,
@@ -179,7 +171,7 @@ class AzureLLMClient:
         # `omit` leaves a parameter out of the request entirely.
         async with self._semaphore:
             return await self._client.chat.completions.create(
-                model=self._deployment,
+                model=self._model,
                 messages=payload,
                 temperature=temperature,
                 max_completion_tokens=(
@@ -195,14 +187,14 @@ class AzureLLMClient:
         """Translate a vendor failure into a domain exception.
 
         Messages are written here rather than taken from the provider: vendor
-        text can echo back the endpoint, the deployment name, or part of a key.
+        text can echo back the organisation, the model name, or part of a key.
         """
         detail = type(error).__name__
 
         if isinstance(error, AuthenticationError | PermissionDeniedError):
             return LLMAuthenticationError(
                 "The language model rejected the credentials",
-                detail=f"{detail}: check the key and the resource network rules",
+                detail=f"{detail}: check the key and the project's model access",
             )
         if isinstance(error, RateLimitError):
             return LLMRateLimitError(

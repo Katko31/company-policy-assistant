@@ -1,4 +1,4 @@
-"""Deterministic local embeddings, used when no Azure credentials are available.
+"""Deterministic local embeddings, used when no OpenAI credentials are available.
 
 The point of this class is that it is *not* a stub returning noise. Random
 vectors would let the pipeline run while making retrieval meaningless: a

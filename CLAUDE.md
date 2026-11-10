@@ -22,13 +22,22 @@ Original specification: `description.odt`.
 ## Where things stand
 
 Steps 1–5 are done and verified against real infrastructure. **Step 6, Kinesis
-events, is next.** The repository is clean, 194 tests pass, and the pre-commit
-hook starts PostgreSQL itself for any commit touching code.
+events, is next.** 208 tests pass, and the pre-commit hook starts PostgreSQL
+itself for any commit touching code.
+
+Between steps 5 and 6 the provider moved from Azure OpenAI (access lost) to the
+OpenAI platform API, keeping the same two models. Verified end to end on
+2026-11-10: both samples ingest (4 and 11 chunks), the €240 hotel question
+returns the 220 EUR limit and the approval rule with two citations in ~2.4 s,
+an unrelated question returns `sufficient_context: false` without a model
+call, and an injection is rejected with 422. Re-measured scores confirm 0.22:
+relevant passages 0.33–0.61, unrelated questions at most 0.11.
 
 Two operational notes that cost time when forgotten:
 
-- The Azure resource filters by IP. If embeddings suddenly return 403, check the
-  VPN before suspecting the key — `make check-provider` says which it is.
+- A 403 from OpenAI means the project has no access to the model; a 401 means
+  the key. `make check-provider` makes one call of each kind and says which.
+  API billing is separate from a ChatGPT subscription.
 - Integration tests wipe `documents` and `conversations` and delete staged
   uploads. After a test run the database is empty, so re-upload the sample files
   before trying a question by hand.
@@ -44,7 +53,7 @@ Two operational notes that cost time when forgotten:
 - Routes stay thin: validate HTTP input, call a service, return a response.
   Orchestration belongs in services and pipelines.
 - Business logic depends on protocols in `integrations/*/base.py`, never on
-  Azure or AWS SDKs directly.
+  OpenAI or AWS SDKs directly.
 - Long-lived resources (DB pool, HTTP clients) are created in `lifespan`,
   never at module import time.
 
@@ -229,7 +238,7 @@ These are easy to break silently, so they are stated rather than implied.
 - **Retry must wrap raw vendor exceptions, never normalised ones.**
   `is_retryable` classifies SDK error types; hand it a domain exception and every
   failure is judged non-retryable — retries present in the code and silently
-  never firing. Normalise *outside* the retry block, as both Azure clients do.
+  never firing. Normalise *outside* the retry block, as both OpenAI clients do.
 - **A failed request writes nothing.** The request transaction is rolled back
   whole when an error propagates, so any "record the failure" row written in the
   same session disappears with it. Recording failures requires a separately
@@ -272,7 +281,7 @@ These are easy to break silently, so they are stated rather than implied.
   policies: the correct document scores **0.32–0.67**, an unrelated question
   ("what is the capital of Brazil") tops out at **0.13**. So the intuitive
   "strict" value of 0.3 sits almost on top of the weakest true match and would
-  hide rules that are in the index. Use ~0.22 for Azure, ~0.12–0.15 for the fake
+  hide rules that are in the index. Use ~0.22 for OpenAI, ~0.12–0.15 for the fake
   embedder. Re-measure with `scripts/check_provider.py` after changing model or
   chunking rather than adjusting by feel.
 - **Settings that contradict each other are checked in `app/core/startup.py`,
@@ -282,16 +291,19 @@ These are easy to break silently, so they are stated rather than implied.
   `Vector(1536)` column. Left unchecked that started cleanly and failed on the
   first upload, after the embedding call had been paid for, as an opaque 500.
   Add cross-cutting checks there so they fail before traffic is accepted.
+  `verify_embedding_model_width` is the second one: ada-002 rejects the
+  `dimensions` parameter, and 3-large without it returns 3072 -- each setting
+  valid alone, the pair failing on the first upload.
 - **Vector width is capped at 2000** by pgvector's HNSW limit — verified, not
   assumed: `column cannot have more than 2000 dimensions for hnsw index`. A
   native 3072-wide `text-embedding-3-large` vector can be stored but never
-  indexed, so every search degrades to a full scan. The Azure adapter asks the
+  indexed, so every search degrades to a full scan. The OpenAI adapter asks the
   provider to truncate to `EMBEDDING_DIMENSIONS`; at 1536 that model still beats
   `3-small` at the same width. `Settings` rejects larger values with an
   explanation rather than a bare bound.
 - **Tests never call the real provider.** Integration tests override
   `get_embedding_client` with the fake one, so a developer running with
-  `LLM_PROVIDER=azure` is not billed for every test run and the suite stays
+  `LLM_PROVIDER=openai` is not billed for every test run and the suite stays
   deterministic and offline. The database, which is what those tests exist to
   exercise, is still real.
 - **Logging must never fail a request.** `extra={...}` keys that collide with
@@ -445,8 +457,9 @@ verifiable state.
 
 | Topic | Decision |
 |---|---|
-| LLM access | Azure works and is configured: `gpt-4o-mini` for chat, `text-embedding-3-large` for embeddings, both verified end to end. `LLM_PROVIDER=fake` remains the offline default and is what tests use. **The Azure resource has an IP allowlist**, so a dropped VPN produces a 403 that looks like a credentials problem — `make check-provider` diagnoses it in seconds. |
-| Fake embeddings | Hashing trick over tokens, not random vectors — lexical overlap yields meaningful cosine similarity, so vector search is actually exercised without Azure. |
+| LLM access | OpenAI platform API: `gpt-4o-mini` for chat, `text-embedding-3-large` truncated to 1536 for embeddings. Replaced Azure OpenAI after access was lost; the same models were kept so the schema and the measured threshold carry over. Azure code was deleted rather than kept unverifiable (it is in git history). Local Ollama was considered and rejected for now: its embedding models are 768/1024 wide, which means a migration, plus CPU-bound latency. `LLM_PROVIDER=fake` remains the offline default and is what tests use. |
+| SDK configuration | Both adapters build their client through `integrations/openai_common.py`, so neither imports the other. Key and `base_url` are always passed explicitly. Left unset, the SDK reads `OPENAI_API_KEY`/`OPENAI_BASE_URL` from the process environment, a second configuration source invisible to `Settings` that could redirect calls, key included. A test sets the variable and checks it is ignored. |
+| Fake embeddings | Hashing trick over tokens, not random vectors — lexical overlap yields meaningful cosine similarity, so vector search is actually exercised offline. |
 | Embedding size | 1536 for both providers, matching `text-embedding-3-small`, so the schema survives a provider switch. |
 | Secrets | `.env` + `.gitignore` + deny rules + `SecretStr`. SOPS/age only if the project moves to a shared repository. |
 | Scope | All six phases of the specification, split into nine verifiable steps. |
@@ -458,7 +471,7 @@ verifiable state.
 
 - **`/chat` has no authentication and no per-caller quota.** The semaphore
   bounds concurrency against the provider, not spend: anyone who can reach the
-  port can run up an Azure bill. Acceptable for a local learning project bound
+  port can run up an OpenAI bill. Set a monthly limit in the platform settings. Acceptable for a local learning project bound
   to localhost; it would be the first thing to fix before exposing it anywhere.
 - **Retries, timeouts and the semaphore are three interacting limits.** With
   `llm_max_retries=3` and backoff capped at 8 s, one request can occupy a

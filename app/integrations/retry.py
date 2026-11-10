@@ -36,8 +36,8 @@ def is_retryable(error: BaseException) -> bool:
     hopeless and giving up on the transient -- look like ordinary failures.
     """
     # Credentials and permissions never fix themselves within a retry window.
-    # PermissionDeniedError is a 403, which for Azure usually means a network
-    # ACL blocking the caller -- also not something a retry resolves.
+    # PermissionDeniedError is a 403: a project without access to the model,
+    # or a network rule blocking the caller -- not something a retry resolves.
     if isinstance(error, AuthenticationError | PermissionDeniedError):
         return False
 

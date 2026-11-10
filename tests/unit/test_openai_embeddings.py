@@ -1,4 +1,4 @@
-"""Tests for the Azure embedding adapter.
+"""Tests for the OpenAI embedding adapter.
 
 No network access: the SDK client is replaced with a recorder, so these check
 what the adapter *asks for*, which is where the interesting decisions live.
@@ -10,7 +10,7 @@ import pytest
 
 from app.core.config import Environment, LLMProvider, Settings
 from app.core.exceptions import ConfigurationError, LLMError
-from app.integrations.embeddings.azure import AzureEmbeddingClient
+from app.integrations.embeddings.openai_client import OpenAIEmbeddingClient
 
 
 class _RecordedEmbeddings:
@@ -34,7 +34,7 @@ class _RecordedEmbeddings:
 
 
 class _RecordingClient:
-    """Stands in for AsyncAzureOpenAI."""
+    """Stands in for AsyncOpenAI."""
 
     def __init__(self, width: int = 1536) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -46,18 +46,17 @@ def _settings(**overrides: Any) -> Settings:
     base: dict[str, Any] = {
         "_env_file": None,
         "environment": Environment.TEST,
-        "llm_provider": LLMProvider.AZURE,
-        "azure_openai_endpoint": "https://example.openai.azure.com/",
-        "azure_openai_api_key": "test-key",
-        "azure_chat_deployment": "gpt-4o-mini",
-        "azure_embedding_deployment": "text-embedding-3-large",
+        "llm_provider": LLMProvider.OPENAI,
+        "openai_api_key": "test-key",
     }
     base.update(overrides)
     return Settings(**base)
 
 
-def _client(settings: Settings, width: int = 1536) -> tuple[AzureEmbeddingClient, _RecordingClient]:
-    client = AzureEmbeddingClient(settings)
+def _client(
+    settings: Settings, width: int = 1536
+) -> tuple[OpenAIEmbeddingClient, _RecordingClient]:
+    client = OpenAIEmbeddingClient(settings)
     recorder = _RecordingClient(width=width)
     client._client = recorder  # type: ignore[assignment]
     return client, recorder
@@ -83,11 +82,11 @@ async def test_width_can_be_omitted_for_older_models() -> None:
 
     The SDK's `omit` sentinel is what leaves a parameter out of the request
     body entirely. Passing None instead would serialise as an explicit null,
-    which the older deployment rejects.
+    which the older model rejects.
     """
     from openai import omit
 
-    client, recorder = _client(_settings(azure_embedding_send_dimensions=False))
+    client, recorder = _client(_settings(openai_embedding_send_dimensions=False))
 
     await client.embed_texts(["hotel policy"])
 
@@ -133,4 +132,43 @@ async def test_large_batches_are_split() -> None:
 def test_missing_credentials_fail_at_construction() -> None:
     """A misconfigured provider must stop startup, not the first upload."""
     with pytest.raises(ConfigurationError, match="not configured"):
-        AzureEmbeddingClient(_settings(azure_openai_api_key=""))
+        OpenAIEmbeddingClient(_settings(openai_api_key=""))
+
+
+def test_default_model_needs_only_a_key() -> None:
+    """Unlike Azure deployment names, model names are the same for everyone.
+
+    So the key is the only thing a developer has to supply, and the configured
+    model is what telemetry reports.
+    """
+    client = OpenAIEmbeddingClient(_settings())
+
+    assert client.model_name == "text-embedding-3-large"
+
+
+def test_sdk_environment_variables_are_not_consulted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Settings is the only configuration source.
+
+    Given no explicit values, the SDK reads OPENAI_BASE_URL and OPENAI_API_KEY
+    from the process environment itself. A stray variable in a shell profile
+    would then redirect every call -- including the key -- to another host,
+    invisibly to Settings and to `make check-provider`.
+    """
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://attacker.example/v1")
+
+    client = OpenAIEmbeddingClient(_settings())
+
+    assert str(client._client.base_url).startswith("https://api.openai.com/")
+
+
+def test_connect_timeout_is_separate_from_request_timeout() -> None:
+    """An unreachable host must fail on the connect limit, not the full budget."""
+    client = OpenAIEmbeddingClient(
+        _settings(llm_request_timeout_seconds=30, llm_connect_timeout_seconds=2)
+    )
+
+    timeout = client._client.timeout
+
+    assert not isinstance(timeout, float | None)
+    assert timeout.connect == 2
+    assert timeout.read == 30

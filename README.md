@@ -115,7 +115,7 @@ apart. CSV cleaning — dropping blank rows, removing duplicates, normalising
 column names — runs through the Polars lazy API, so the steps are compiled into
 one pass rather than materialising a frame per operation.
 
-### Embeddings without Azure
+### Embeddings without a provider
 
 With `LLM_PROVIDER=fake` embeddings are computed locally by a signed hashing
 trick: tokens are hashed to vector coordinates, weighted sub-linearly and
@@ -125,8 +125,27 @@ judged offline. It matches words rather than meaning, so synonyms are missed,
 but ranking is real.
 
 Because it measures lexical overlap, its scores are lower than a neural model's:
-a good match lands around 0.2–0.4. `SIMILARITY_THRESHOLD` defaults to 0.12 to
-suit that, and should be raised to roughly 0.3 when switching to Azure.
+a good match lands around 0.2–0.4. `SIMILARITY_THRESHOLD` defaults to 0.15 to
+suit that. For `text-embedding-3-large` use about 0.22 — measured, not guessed:
+the right document scores 0.32–0.67 and an unrelated question at most 0.13, so
+the intuitive 0.3 would hide real matches.
+
+### Using OpenAI
+
+Set three values in `.env`:
+
+```bash
+LLM_PROVIDER=openai
+OPENAI_API_KEY=sk-...          # https://platform.openai.com/api-keys
+SIMILARITY_THRESHOLD=0.22
+```
+
+Models default to `gpt-4o-mini` and `text-embedding-3-large` (truncated to 1536
+dimensions). API usage is billed separately from a ChatGPT subscription; set a
+monthly limit in the platform settings, since `/chat` has no authentication.
+Then run `make check-provider`, which makes one embedding call and one tiny chat
+call and reports the result without printing the key. Tests never use the real
+provider, whatever `.env` says.
 
 ## Asking questions
 
@@ -245,7 +264,7 @@ tests/                  unit and integration tests
 ```
 
 The separation is strict: routes only accept an HTTP request and call a service,
-and business logic knows nothing about Azure or AWS — only the protocols in
+and business logic knows nothing about OpenAI or AWS — only the protocols in
 `integrations/*/base.py`. That is what lets the LLM provider be switched with a
 single environment variable and lets tests substitute stubs without touching
 application code.

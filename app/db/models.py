@@ -157,7 +157,7 @@ class DocumentChunk(TimestampMixin, Base):
     __table_args__ = (
         # Retrieval always filters or orders within a document's chunks.
         Index("ix_document_chunks_document_id", "document_id"),
-        # HNSW with cosine distance: the fake and Azure embedders both produce
+        # HNSW with cosine distance: the fake and OpenAI embedders both produce
         # normalised vectors, so cosine is the metric that matches them.
         # The index is created in the migration rather than here, because its
         # build parameters are tuning decisions that belong in DDL.

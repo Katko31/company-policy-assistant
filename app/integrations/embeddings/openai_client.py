@@ -1,4 +1,4 @@
-"""Azure OpenAI embeddings.
+"""OpenAI embeddings.
 
 Implements the same protocol as the fake client, so switching between them is a
 configuration change and nothing else. The client is built once and reused: it
@@ -19,7 +19,6 @@ from openai import (
     APIConnectionError,
     APIStatusError,
     APITimeoutError,
-    AsyncAzureOpenAI,
     AuthenticationError,
     PermissionDeniedError,
     RateLimitError,
@@ -41,22 +40,22 @@ from app.core.exceptions import (
     LLMTimeoutError,
 )
 from app.core.logging import get_logger
+from app.integrations.openai_common import build_client
 from app.integrations.retry import is_retryable
 
 logger = get_logger(__name__)
 
-# Azure rejects oversized batches; this keeps requests within limits and bounds
+# The API caps inputs per request; this stays well inside the cap and bounds
 # how much work a single failure discards.
 _MAX_BATCH_SIZE = 96
 
 
-class AzureEmbeddingClient:
-    """Embeddings backed by an Azure OpenAI deployment."""
+class OpenAIEmbeddingClient:
+    """Embeddings backed by the OpenAI platform API."""
 
     def __init__(self, settings: Settings) -> None:
-        endpoint = settings.azure_openai_endpoint
-        api_key = settings.azure_openai_api_key.get_secret_value()
-        deployment = settings.azure_embedding_deployment
+        api_key = settings.openai_api_key.get_secret_value()
+        model = settings.openai_embedding_model
 
         # Checked at construction, which happens during startup: a missing key
         # should stop the application immediately rather than surface as a
@@ -64,29 +63,22 @@ class AzureEmbeddingClient:
         missing = [
             name
             for name, value in (
-                ("AZURE_OPENAI_ENDPOINT", endpoint),
-                ("AZURE_OPENAI_API_KEY", api_key),
-                ("AZURE_EMBEDDING_DEPLOYMENT", deployment),
+                ("OPENAI_API_KEY", api_key),
+                ("OPENAI_EMBEDDING_MODEL", model),
             )
             if not value
         ]
         if missing:
             raise ConfigurationError(
-                "Azure embeddings are selected but not configured",
+                "OpenAI embeddings are selected but not configured",
                 detail=f"missing settings: {', '.join(missing)}",
             )
 
-        self._deployment = deployment
+        self._model = model
         self._dimensions = settings.embedding_dimensions
-        self._send_dimensions = settings.azure_embedding_send_dimensions
+        self._send_dimensions = settings.openai_embedding_send_dimensions
         self._max_retries = settings.llm_max_retries
-        self._client = AsyncAzureOpenAI(
-            azure_endpoint=endpoint,
-            api_key=api_key,
-            api_version=settings.azure_openai_api_version,
-            timeout=settings.llm_request_timeout_seconds,
-            max_retries=0,  # retries are owned by the application, see step 4
-        )
+        self._client = build_client(settings, api_key)
         # Bounds how many requests are in flight, so a burst of uploads cannot
         # exhaust the provider quota or the local connection pool.
         self._semaphore = asyncio.Semaphore(settings.llm_max_concurrency)
@@ -97,7 +89,7 @@ class AzureEmbeddingClient:
 
     @property
     def model_name(self) -> str:
-        return self._deployment
+        return self._model
 
     async def embed_texts(self, texts: list[str]) -> list[list[float]]:
         """Embed a batch, splitting it to respect the provider's limits."""
@@ -150,7 +142,7 @@ class AzureEmbeddingClient:
 
         async with self._semaphore:
             response = await self._client.embeddings.create(
-                model=self._deployment,
+                model=self._model,
                 input=texts,
                 dimensions=dimensions,
             )
@@ -185,7 +177,7 @@ class AzureEmbeddingClient:
             # key or the endpoint.
             return LLMAuthenticationError(
                 "Embedding provider rejected the credentials",
-                detail=f"{detail}: check the key and the resource network rules",
+                detail=f"{detail}: check the key and the project's model access",
             )
         if isinstance(error, RateLimitError):
             return LLMRateLimitError("Embedding provider is rate limiting requests", detail=detail)

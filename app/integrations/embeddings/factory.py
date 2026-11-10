@@ -15,14 +15,14 @@ logger = get_logger(__name__)
 def create_embedding_client(settings: Settings) -> EmbeddingClient:
     """Build the embedding client for the configured provider.
 
-    The Azure module is imported lazily so that running with the fake provider
+    The OpenAI module is imported lazily so that running with the fake provider
     does not require the vendor SDK to be importable, and so that a
-    configuration error in the Azure adapter cannot break local development.
+    configuration error in the OpenAI adapter cannot break local development.
     """
-    if settings.llm_provider is LLMProvider.AZURE:
-        from app.integrations.embeddings.azure import AzureEmbeddingClient
+    if settings.llm_provider is LLMProvider.OPENAI:
+        from app.integrations.embeddings.openai_client import OpenAIEmbeddingClient
 
-        client: EmbeddingClient = AzureEmbeddingClient(settings)
+        client: EmbeddingClient = OpenAIEmbeddingClient(settings)
     else:
         client = FakeEmbeddingClient(dimensions=settings.embedding_dimensions)
 

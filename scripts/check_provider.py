@@ -1,6 +1,6 @@
 """Verify that the configured LLM provider actually works.
 
-Run before switching the application over, and whenever a deployment changes:
+Run before switching the application over, and whenever a model changes:
 
     make check-provider
 
@@ -9,8 +9,8 @@ is read through Settings and never printed -- the point is to make the
 configuration testable without putting the credential anywhere it could be seen,
 copied out of a terminal, or captured in a transcript.
 
-The check that matters most is the vector width. A deployment of
-text-embedding-3-large returns 3072 dimensions by default, which pgvector can
+The check that matters most is the vector width. text-embedding-3-large
+returns 3072 dimensions unless asked for fewer, which pgvector can
 store but cannot index, so retrieval would quietly degrade to scanning every
 chunk. Catching that here beats discovering it after ingesting a corpus.
 """
@@ -20,26 +20,20 @@ import sys
 
 from pydantic import ValidationError
 
-from app.core.config import LLMProvider, Settings
+from app.core.config import Settings
 from app.core.exceptions import AppError, ConfigurationError
-from app.core.startup import verify_embedding_dimensions
+from app.core.startup import verify_embedding_dimensions, verify_embedding_model_width
 from app.integrations.embeddings.factory import create_embedding_client
+from app.integrations.llm.base import MessageRole, PromptMessage
+from app.integrations.llm.factory import create_llm_client
 
 OK = "  OK   "
 FAIL = " FAIL  "
 INFO = " INFO  "
 
 
-def _redacted_endpoint(endpoint: str) -> str:
-    """Show which resource is targeted without echoing the whole URL."""
-    if not endpoint:
-        return "(not set)"
-    host = endpoint.split("//", 1)[-1].split("/", 1)[0]
-    return host
-
-
 async def _check_embeddings(settings: Settings) -> bool:
-    """Call the embedding deployment and validate what comes back."""
+    """Call the embedding model and validate what comes back."""
     try:
         client = create_embedding_client(settings)
     except AppError as exc:
@@ -48,7 +42,7 @@ async def _check_embeddings(settings: Settings) -> bool:
             print(f"         {exc.detail}")
         return False
 
-    print(f"[{INFO}] embedding deployment: {client.model_name}")
+    print(f"[{INFO}] embedding model: {client.model_name}")
 
     try:
         vectors = await client.embed_texts(["hotel bookings are limited to 220 EUR"])
@@ -68,19 +62,38 @@ async def _check_embeddings(settings: Settings) -> bool:
 
 
 async def _check_chat(settings: Settings) -> bool:
-    """Confirm the chat deployment answers.
+    """Send one tiny request to the chat model.
 
-    Skipped until step 4 introduces the chat client; for now the deployment name
-    is only reported, so a missing value is visible before it is needed.
+    Costs a fraction of a cent, and is the only way to learn that the key works
+    *and* that the project has access to this particular model -- the two fail
+    with different errors, and only a real call distinguishes them.
     """
-    if settings.llm_provider is not LLMProvider.AZURE:
-        return True
-
-    if not settings.azure_chat_deployment:
-        print(f"[{FAIL}] chat deployment: AZURE_CHAT_DEPLOYMENT is not set")
+    try:
+        client = create_llm_client(settings)
+    except AppError as exc:
+        print(f"[{FAIL}] chat client: {exc.message}")
+        if exc.detail:
+            print(f"         {exc.detail}")
         return False
 
-    print(f"[{INFO}] chat deployment: {settings.azure_chat_deployment} (used from step 4)")
+    print(f"[{INFO}] chat model: {client.model_name}")
+
+    try:
+        response = await client.generate(
+            [PromptMessage(role=MessageRole.USER, content="Reply with the single word: ok")],
+            max_output_tokens=5,
+        )
+    except AppError as exc:
+        print(f"[{FAIL}] chat call: {exc.message}")
+        if exc.detail:
+            print(f"         {exc.detail}")
+        return False
+
+    # Token counts and latency only; the reply itself is not printed.
+    print(
+        f"[{OK}] chat call succeeded: {response.input_tokens}+{response.output_tokens} "
+        f"tokens in {response.latency_ms} ms"
+    )
     return True
 
 
@@ -98,16 +111,15 @@ async def main() -> int:
         return 1
 
     print(f"provider: {settings.llm_provider.value}")
-    if settings.llm_provider is LLMProvider.AZURE:
-        print(f"resource: {_redacted_endpoint(settings.azure_openai_endpoint)}")
-        print(f"api version: {settings.azure_openai_api_version}")
     print(f"configured vector width: {settings.embedding_dimensions}")
     print()
 
-    # Checked before any network call: a width that cannot be stored makes the
-    # provider check pointless, however well it answers.
+    # Checked before any network call: a width that cannot be stored, or that
+    # the model cannot produce, makes the provider check pointless however well
+    # it answers.
     try:
         verify_embedding_dimensions(settings)
+        verify_embedding_model_width(settings)
     except ConfigurationError as exc:
         print(f"[{FAIL}] {exc.message}")
         print(f"         {exc.detail}")

@@ -14,7 +14,7 @@ def settings() -> Settings:
     return Settings(
         environment=Environment.TEST,
         postgres_password="SUPER-SECRET-DB-PASSWORD",
-        azure_openai_api_key="SUPER-SECRET-AZURE-KEY",
+        openai_api_key="SUPER-SECRET-OPENAI-KEY",
     )
 
 
@@ -27,13 +27,13 @@ def test_secrets_are_masked_in_repr(settings: Settings) -> None:
     dumped = repr(settings)
 
     assert "SUPER-SECRET-DB-PASSWORD" not in dumped
-    assert "SUPER-SECRET-AZURE-KEY" not in dumped
+    assert "SUPER-SECRET-OPENAI-KEY" not in dumped
     assert "**********" in dumped
 
 
 def test_secret_value_requires_explicit_call(settings: Settings) -> None:
     """The real value is only reachable through an explicit call."""
-    assert settings.azure_openai_api_key.get_secret_value() == "SUPER-SECRET-AZURE-KEY"
+    assert settings.openai_api_key.get_secret_value() == "SUPER-SECRET-OPENAI-KEY"
 
 
 def test_secrets_are_masked_in_model_dump(settings: Settings) -> None:
@@ -45,7 +45,7 @@ def test_secrets_are_masked_in_model_dump(settings: Settings) -> None:
     the configuration.
     """
     assert "SUPER-SECRET-DB-PASSWORD" not in settings.model_dump_json()
-    assert "SUPER-SECRET-AZURE-KEY" not in settings.model_dump_json()
+    assert "SUPER-SECRET-OPENAI-KEY" not in settings.model_dump_json()
     assert "database_url" not in settings.model_dump()
 
 
@@ -92,7 +92,7 @@ def test_secret_is_not_written_to_json_logs(
 
     output = formatter.format(record)
 
-    assert "SUPER-SECRET-AZURE-KEY" not in output
+    assert "SUPER-SECRET-OPENAI-KEY" not in output
     assert "SUPER-SECRET-DB-PASSWORD" not in output
 
 
@@ -102,7 +102,7 @@ def test_defaults_allow_running_without_env_file() -> None:
 
     assert settings.llm_provider is LLMProvider.FAKE
     assert settings.embedding_dimensions == 1536
-    assert settings.azure_openai_api_key.get_secret_value() == ""
+    assert settings.openai_api_key.get_secret_value() == ""
 
 
 def test_langsmith_stays_disabled_without_key() -> None:

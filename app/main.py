@@ -1,7 +1,7 @@
 """Application entry point.
 
 Resources whose lifetime matches the process lifetime -- the database
-connection pool, the Azure HTTP client, the Kinesis client -- are created in
+connection pool, the OpenAI HTTP client, the Kinesis client -- are created in
 `lifespan` and closed on shutdown. This is the FastAPI-recommended way to handle
 startup/shutdown logic: a resource is created once, reused by every request, and
 reliably released. Creating such objects at module level is wrong: they would
@@ -59,7 +59,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.db_engine = engine
     app.state.db_session_factory = create_session_factory(engine)
 
-    # Built once: the Azure implementation holds a connection pool, and a
+    # Built once: the OpenAI implementation holds a connection pool, and a
     # missing credential surfaces here at startup rather than on first upload.
     app.state.embedding_client = create_embedding_client(settings)
     app.state.llm_client = create_llm_client(settings)

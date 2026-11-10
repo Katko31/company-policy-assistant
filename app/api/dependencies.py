@@ -53,7 +53,7 @@ DbSessionDep = Annotated[AsyncSession, Depends(get_db_session)]
 def get_embedding_client(request: Request) -> EmbeddingClient:
     """Return the embedding client created during startup.
 
-    Built once in `lifespan`: the Azure implementation holds a connection pool,
+    Built once in `lifespan`: the OpenAI implementation holds a connection pool,
     and rebuilding it per request would add a TLS handshake to every call.
     """
     client: EmbeddingClient = request.app.state.embedding_client

@@ -8,6 +8,7 @@ import pytest
 from app.core.config import Settings
 from app.core.exceptions import GuardrailViolation
 from app.guardrails.context_guardrails import ContextPassage
+from app.integrations.embeddings.base import QueryEmbedding
 from app.integrations.llm.base import LLMResponse, MessageRole, PromptMessage
 from app.integrations.llm.fake import FakeLLMClient
 from app.integrations.vector_store.base import RetrievedChunk
@@ -95,8 +96,8 @@ class _StubEmbedder:
     async def embed_texts(self, texts: list[str]) -> list[list[float]]:
         return [[0.0] * 1536 for _ in texts]
 
-    async def embed_query(self, text: str) -> list[float]:
-        return [0.0] * 1536
+    async def embed_query(self, text: str) -> QueryEmbedding:
+        return QueryEmbedding([0.0] * 1536)
 
 
 class _CountingLLM:

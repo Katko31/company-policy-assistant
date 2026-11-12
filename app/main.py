@@ -10,7 +10,7 @@ shutdown.
 """
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
 
@@ -22,6 +22,7 @@ from app.core.startup import run_startup_checks
 from app.db.session import create_engine, create_session_factory, dispose_engine
 from app.integrations.embeddings.factory import create_embedding_client
 from app.integrations.llm.factory import create_llm_client
+from app.integrations.streaming.factory import create_event_publisher
 from app.integrations.tasks.celery_queue import CeleryTaskQueue
 from app.worker import celery_app
 
@@ -43,6 +44,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             "llm_provider": settings.llm_provider.value,
             "langsmith_enabled": settings.is_langsmith_enabled,
             "otel_enabled": settings.otel_enabled,
+            # Stated at startup because `none` discards every event: an
+            # analytics pipeline that is off must say so, not look idle.
+            "event_publisher": settings.event_publisher.value,
         },
     )
 
@@ -68,7 +72,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # startup; a failure surfaces when the first upload is queued.
     app.state.task_queue = CeleryTaskQueue(celery_app)
 
-    yield
+    async with AsyncExitStack() as stack:
+        # Opens the Kinesis client and starts the background sender; the stack
+        # flushes buffered events and closes the client on shutdown, before
+        # the database pool goes away.
+        app.state.event_publisher = await create_event_publisher(settings, stack)
+        yield
 
     await dispose_engine(engine)
     logger.info("Application stopped")

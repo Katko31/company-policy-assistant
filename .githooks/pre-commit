@@ -69,7 +69,7 @@ fi
 # Idempotent: `make up` returns immediately when the container is already
 # healthy, so this costs six seconds once per session and nothing afterwards.
 if ! make up >/dev/null 2>&1; then
-    fail "could not start PostgreSQL (see: make up)"
+    fail "could not start the infrastructure: PostgreSQL, Redis, LocalStack (see: make up)"
 fi
 
 if ! make migrate >/dev/null 2>&1; then

@@ -19,7 +19,7 @@ small and runs locally, while following real production practices.
 | 3 | Document upload, chunking, embeddings, vector search | done |
 | 4 | RAG pipeline, guardrails, prompt builder, LLM client | done |
 | 5 | Asynchronous ingestion (Celery + Redis) | done |
-| 6 | Kinesis, LocalStack, consumer, Parquet | — |
+| 6 | Kinesis, LocalStack, consumer, Parquet | done |
 | 7 | Polars analytics | — |
 | 8 | OpenTelemetry, Prometheus, Tempo, Grafana, LangSmith | — |
 | 9 | Integration tests, documentation | — |
@@ -29,18 +29,25 @@ small and runs locally, while following real production practices.
 ```bash
 make install     # create .venv, install dependencies, activate git hooks
 make env         # create .env from the template
-make up          # start PostgreSQL and Redis
+make up          # start PostgreSQL, Redis and LocalStack (Kinesis)
 make migrate     # create the schema
 make dev         # run the server
 make worker      # in a second terminal: process uploaded documents
+make consumer    # in a third: turn chat events into Parquet under data/events
 ```
 
 The worker is a separate process, so `make dev` alone accepts uploads but never
 finishes them — they stay `pending` until a worker runs.
 
+Every chat request publishes one analytics event to Kinesis when
+`EVENT_PUBLISHER=kinesis` (the template's value; the code default `none`
+discards them). Publishing is buffered and runs in the background: a slow or
+unavailable stream never delays or fails an answer, it only makes `/health`
+report `degraded`.
+
 Then:
 
-- http://127.0.0.1:8000/health — health check, including the database
+- http://127.0.0.1:8000/health — health check: database and event stream
 - http://127.0.0.1:8000/docs — Swagger UI
 
 Quality checks:

@@ -35,7 +35,7 @@ async def test_related_text_scores_higher_than_unrelated(
     This is the property that makes the fake provider usable for developing
     retrieval: without it the pipeline would run but rank arbitrarily.
     """
-    question = await client.embed_query("Can I book a 240 EUR hotel in Paris?")
+    question = (await client.embed_query("Can I book a 240 EUR hotel in Paris?")).vector
     hotel, flight, meal = await client.embed_texts([HOTEL_POLICY, FLIGHT_POLICY, MEAL_POLICY])
 
     assert cosine(question, hotel) > cosine(question, flight)
@@ -49,8 +49,8 @@ async def test_embeddings_are_deterministic(client: FakeEmbeddingClient) -> None
     stored vectors stop matching new queries after a restart -- retrieval would
     degrade silently and only after a redeploy.
     """
-    first = await client.embed_query(HOTEL_POLICY)
-    second = await client.embed_query(HOTEL_POLICY)
+    first = (await client.embed_query(HOTEL_POLICY)).vector
+    second = (await client.embed_query(HOTEL_POLICY)).vector
 
     assert first == second
 
@@ -81,7 +81,7 @@ async def test_empty_text_yields_a_usable_vector(client: FakeEmbeddingClient) ->
     A zero vector has no direction, so cosine distance against it is undefined
     and pgvector returns NaN, which would corrupt ordering for every query.
     """
-    vector = await client.embed_query("")
+    vector = (await client.embed_query("")).vector
 
     assert any(component != 0.0 for component in vector)
     assert math.isclose(sum(x * x for x in vector) ** 0.5, 1.0, rel_tol=1e-9)
@@ -98,7 +98,7 @@ async def test_batch_preserves_order(client: FakeEmbeddingClient) -> None:
     batch = await client.embed_texts(texts)
 
     for text, vector in zip(texts, batch, strict=True):
-        assert vector == await client.embed_query(text)
+        assert vector == (await client.embed_query(text)).vector
 
 
 async def test_queries_and_documents_share_one_space(
@@ -109,7 +109,7 @@ async def test_queries_and_documents_share_one_space(
     Embedding queries and documents differently is a classic way to destroy
     retrieval quality without any visible error.
     """
-    as_query = await client.embed_query(HOTEL_POLICY)
+    as_query = (await client.embed_query(HOTEL_POLICY)).vector
     as_document = (await client.embed_texts([HOTEL_POLICY]))[0]
 
     assert as_query == as_document

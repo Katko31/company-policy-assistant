@@ -29,6 +29,7 @@ import re
 from collections import Counter
 
 from app.core.logging import get_logger
+from app.integrations.embeddings.base import QueryEmbedding
 
 logger = get_logger(__name__)
 
@@ -60,13 +61,13 @@ class FakeEmbeddingClient:
         """Embed a batch of texts."""
         return [self._embed(text) for text in texts]
 
-    async def embed_query(self, text: str) -> list[float]:
+    async def embed_query(self, text: str) -> QueryEmbedding:
         """Embed a query, using exactly the same representation as documents.
 
         Queries and documents must share a vector space; embedding them
         differently is a classic way to silently destroy retrieval quality.
         """
-        return self._embed(text)
+        return QueryEmbedding(self._embed(text))
 
     def _embed(self, text: str) -> list[float]:
         """Map text to a unit-length vector."""

@@ -218,7 +218,7 @@ async def test_ingested_content_is_retrievable(client: TestClient, store: PgVect
     await _run_queued_task(client)
 
     embedder = _test_embedder()
-    query = await embedder.embed_query("Can I book a 240 EUR hotel in Paris?")
+    query = (await embedder.embed_query("Can I book a 240 EUR hotel in Paris?")).vector
 
     hits = await store.search(query, limit=3, min_similarity=0.0)
 
@@ -259,7 +259,7 @@ async def test_reprocessing_does_not_duplicate_chunks(
     # Counted directly as well: chunk_count is written by the same code path,
     # so agreeing with itself would not prove the rows were replaced.
     embedder = _test_embedder()
-    query = await embedder.embed_query("hotel bookings in Paris")
+    query = (await embedder.embed_query("hotel bookings in Paris")).vector
     hits = await store.search(query, limit=50, min_similarity=0.0)
     assert len(hits) == first
 

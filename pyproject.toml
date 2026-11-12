@@ -24,6 +24,7 @@ dependencies = [
     # Asynchronous ingestion: Celery workers with Redis as broker and backend.
     "celery>=5.4",
     "redis>=5.2",
+    "aioboto3>=13",
 ]
 
 [dependency-groups]
@@ -36,6 +37,7 @@ dev = [
     "httpx2>=2.9",
     # Enforces the architectural boundaries described in CLAUDE.md.
     "import-linter>=2.1",
+    "types-aiobotocore[kinesis]>=2.25,<2.26",
 ]
 
 [tool.ruff]
@@ -81,6 +83,14 @@ disallow_untyped_defs = false
 module = ["celery.*"]
 ignore_missing_imports = true
 
+# aioboto3 ships no types. The client it returns is annotated with the
+# types-aiobotocore stubs at the single place it is built
+# (app/integrations/streaming/kinesis_client.py), so everything downstream of
+# that line is checked against the real Kinesis API shapes.
+[[tool.mypy.overrides]]
+module = ["aioboto3", "aioboto3.*"]
+ignore_missing_imports = true
+
 [[tool.mypy.overrides]]
 module = ["app.worker"]
 disallow_untyped_decorators = false
@@ -97,6 +107,7 @@ addopts = [
 ]
 markers = [
     "integration: requires a running PostgreSQL (make up && make migrate)",
+    "localstack: requires LocalStack with Kinesis (make up)",
 ]
 
 # --- Architectural boundaries ---
@@ -127,7 +138,16 @@ source_modules = [
 # celery and redis joined this list after the queue was found to be the one
 # outbound dependency not behind a protocol: IngestionService imported Celery
 # directly, and no contract could see it.
-forbidden_modules = ["openai", "tenacity", "celery", "redis"]
+# aioboto3, aiobotocore and botocore joined with the Kinesis producer in step 6.
+forbidden_modules = [
+    "openai",
+    "tenacity",
+    "celery",
+    "redis",
+    "aioboto3",
+    "aiobotocore",
+    "botocore",
+]
 
 [[tool.importlinter.contracts]]
 name = "Business logic depends on protocols, not concrete providers"
@@ -149,6 +169,9 @@ forbidden_modules = [
     "app.integrations.embeddings.openai_client",
     "app.integrations.openai_common",
     "app.integrations.embeddings.fake",
+    "app.integrations.streaming.kinesis_producer",
+    "app.integrations.streaming.kinesis_client",
+    "app.integrations.streaming.null_publisher",
 ]
 
 [[tool.importlinter.contracts]]

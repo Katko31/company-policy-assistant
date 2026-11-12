@@ -80,9 +80,26 @@ class ExternalServiceError(AppError):
 
 
 class LLMError(ExternalServiceError):
-    """Failure while calling the language model."""
+    """Failure while calling the language model.
+
+    Carries what the failed call cost, because a request that fails after three
+    throttled attempts is exactly what the analytics events must not report as
+    "zero retries, zero 429s".
+    """
 
     error_code = "llm_error"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        detail: str | None = None,
+        retry_count: int = 0,
+        rate_limit_count: int = 0,
+    ) -> None:
+        super().__init__(message, detail=detail)
+        self.retry_count = retry_count
+        self.rate_limit_count = rate_limit_count
 
 
 class LLMTimeoutError(LLMError):

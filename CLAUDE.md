@@ -16,14 +16,24 @@ The goal is **learning the technologies**, not shipping a product. Keep the
 application small and locally runnable, but structure it with real production
 practices.
 
-Full plan: `~/.claude/plans/description-odt-delightful-sprout.md`.
-Original specification: `description.odt`.
+Original specification: `description.odt` (the plan file that used to be
+referenced here no longer exists; the step list below is the plan).
 
 ## Where things stand
 
-Steps 1–5 are done and verified against real infrastructure. **Step 6, Kinesis
-events, is next.** 214 tests pass, and the pre-commit hook starts PostgreSQL
-itself for any commit touching code.
+Steps 1–6 are done and verified against real infrastructure. **Step 7, Polars
+analytics, is next.** 272 tests pass, and the pre-commit hook starts PostgreSQL,
+Redis and LocalStack itself for any commit touching code.
+
+Step 6 was verified live on 2026-11-12: four chat requests (three answered, one
+injection rejected) became four Parquet rows with the right statuses; a
+restarted consumer re-read nothing; with LocalStack stopped the chat still
+answered in 7 ms, `/health` reported `degraded` with 200, and the lost event was
+logged and counted after three attempts; after LocalStack came back with a
+fresh stream, the consumer detected it and discarded the stale checkpoint.
+
+Your `.env` predates `EVENT_PUBLISHER`, so it defaults to `none` (events
+discarded, announced at startup). Add `EVENT_PUBLISHER=kinesis` to enable them.
 
 Between steps 5 and 6 the provider moved from Azure OpenAI (access lost) to the
 OpenAI platform API, keeping the same two models. Verified end to end on
@@ -81,7 +91,7 @@ checks instead of relying on memory:
 
 | Mechanism | What it does | Where |
 |---|---|---|
-| Git pre-commit hook | Calls `make check` / `make check-all`; starts PostgreSQL itself when the commit touches code, so integration tests run for real instead of skipping. | `.githooks/pre-commit`, activated by `make hooks` |
+| Git pre-commit hook | Calls `make check` / `make check-all`; starts the infrastructure (`make up`: PostgreSQL, Redis, LocalStack) when the commit touches code, so integration and Kinesis tests run for real instead of skipping. | `.githooks/pre-commit`, activated by `make hooks` |
 | Claude `PreToolUse` hook | Blocks `git commit` when `core.hooksPath` is unset — a hook sitting unactivated in the repo is worse than none, since it looks like protection. | `.claude/settings.json` |
 | Claude `PostToolUse` hook | Runs `ruff format` and `ruff check --fix` on every edited `.py` file. | `.claude/settings.json` |
 | import-linter | Enforces the layer rules below as three `forbidden` contracts. | `[tool.importlinter]` in `pyproject.toml` |
@@ -123,13 +133,14 @@ Two limits worth knowing rather than discovering:
 make install        # create .venv, install dependencies, activate git hooks
 make hooks          # activate git hooks alone (needed once per clone)
 make env            # create .env from the template
-make up             # start PostgreSQL and Redis, wait until healthy
+make up             # start PostgreSQL, Redis and LocalStack, wait until healthy
 make migrate        # apply migrations
 
 make dev            # API on :8000
 make worker         # Celery worker -- uploads stay PENDING without it
 make beat           # scheduler for the recovery sweep
 make sweep          # run one recovery sweep now
+make consumer       # Kinesis -> date-partitioned Parquet in data/events
 
 make check          # lint + typecheck + boundaries + tests
 make check-all      # the same, but integration tests must run, not skip
@@ -138,9 +149,11 @@ make psql           # psql shell
 make reset-db       # drop the volume and rebuild the schema
 ```
 
-Running the whole thing locally takes **three processes**: `make dev`,
-`make worker`, and `make beat`. Without the worker an upload is accepted and
-never processed; without beat, nothing recovers work stranded by a crash.
+Running the whole thing locally takes **four processes**: `make dev`,
+`make worker`, `make beat` and `make consumer`. Without the worker an upload is
+accepted and never processed; without beat, nothing recovers work stranded by a
+crash; without the consumer, events wait in the stream (24 h retention) and
+nothing reaches Parquet.
 
 Run `make help` for the full list.
 
@@ -235,6 +248,66 @@ These are easy to break silently, so they are stated rather than implied.
   dependency. `IngestionService` used to import Celery directly -- the one hole
   in the boundary this project cares about most, and invisible to the contracts
   until `celery` and `redis` joined the forbidden list.
+
+## Event streaming conventions
+
+- **Publishing can never fail or delay a request -- structurally.** `publish`
+  is synchronous and only enqueues into a bounded buffer; a background task
+  sends batches with `PutRecords`. `RagService` still wraps the call, *and*
+  the event construction, in a guard, because a validation error in an event
+  must not replace the real error on the failure path.
+- **Every request produces exactly one event**, failures included:
+  `rag_request_failed` with a stable `error_code`, never the message. A stream
+  that only sees successes reports 100% success during an outage.
+  Guardrail rejections are `status=rejected`, not `error`: an injection probe
+  must not look like an outage in the success rate.
+- **429s are counted where they happen, including ones a retry absorbed, on
+  both calls of a request.** `RetryTally` in `integrations/retry.py` does the
+  counting for the chat *and* embedding clients -- the first version counted
+  only in the chat client, so a throttled query embedding (which runs first on
+  every question) always reported zero. `embed_query` returns a
+  `QueryEmbedding` carrying its cost, the pipeline sums it into `RagResult`,
+  and adds it to an `LLMError` from the model so a later failure does not erase
+  an earlier throttle. Counting only final failures would report zero for a
+  provider throttling every other call.
+- **Everything the sender holds must be visible to `close`.** Batches are
+  collected straight into `_in_flight`, never a local list: the sender waits
+  up to the flush interval for companions, cancellation lands on that await,
+  and a local list died with the task -- events gone from the queue, absent
+  from `published` *and* `dropped`. Found by an external audit; the original
+  shutdown test only exercised the queue-draining path.
+- **`PutRecords` fails in two ways.** The call can raise, or return 200 with
+  per-record `ErrorCode`s. Only refused records are retried; resending the whole
+  batch duplicates what was accepted. SDK retries are off (`max_attempts=1`),
+  as for OpenAI.
+- **Delivery is at least once at both ends; `event_id` makes it effectively
+  once.** The consumer checkpoints only *after* the Parquet write (the reverse
+  order loses events on a crash) and the writer deduplicates within the batch
+  and against the day's partition.
+- **Parquet files have an explicit schema** (`consumer/parquet_writer.py`).
+  Inferred types make an all-null column `Null` in one file and `String` in the
+  next, and scanning both fails -- step 7 would break on the first quiet day.
+  Files are written under a dot-prefixed temporary name and renamed.
+- **Checkpoints are bound to the stream's ARN and creation time.** LocalStack
+  recreates the stream on every restart; resuming after an old sequence number
+  is rejected by the API. A mismatch resets to the beginning of the new stream.
+- **The stream is infrastructure**: created by `infra/localstack/create-stream.sh`,
+  never by the application. Compose takes `AWS_REGION` and
+  `KINESIS_STREAM_NAME` from `.env` with no fallback, so it cannot create the
+  stream where the API does not look.
+- **The event never carries text** -- no question, answer or passage.
+  `test_event_carries_no_conversation_text` pins it.
+- **Tests never publish to the configured stream.** `tests/conftest.py` forces
+  `EVENT_PUBLISHER=none`; the LocalStack tests create and delete a throwaway
+  stream each, behind `--require-localstack` (used by `check-all`).
+- The LocalStack image is **pinned** (`4.9`): from 2026 `latest` requires an
+  account token.
+- Known gaps, accepted: shards are listed once at consumer start (a reshard is
+  picked up on restart); one consumer process per stream; dedup reads the
+  whole day's `event_id` column, which grows with volume; events still in the
+  producer buffer are lost if the process is killed (a clean shutdown flushes,
+  bounded by `EVENT_SHUTDOWN_TIMEOUT_SECONDS`). Publisher and consumer counters
+  (`PublisherStats`, `ConsumerStats`) exist but are exported only in step 8.
 
 ## Transaction conventions
 
@@ -347,6 +420,11 @@ use all three:
 3. `--require-db` turns skips into failures. `make test-integration` and
    `make check-all` use it; CI should too.
 
+LocalStack tests (`@pytest.mark.localstack`) follow the same three rules: the
+report header states whether LocalStack is reachable, and
+`--require-localstack` (also in `make test-integration` and `make check-all`)
+turns their skips into failures.
+
 Never let a fixture pin credentials or connection details of its own — read them
 through `Settings()` exactly as the application does, or the tests drift away
 from the environment they are supposed to be testing.
@@ -451,10 +529,21 @@ verifiable state.
   `FAILED` with a safe reason readable through the API — the record that used to
   vanish with the request transaction.*
 
-- [ ] **Step 6 — Kinesis events**
-  `EventPublisher` protocol, `aioboto3` producer, LocalStack in Compose,
-  consumer process writing date-partitioned Parquet with `event_id`
-  deduplication. Publishing failures must never fail a chat request.
+- [x] **Step 6 — Kinesis events**
+  `EventPublisher` protocol with a buffered, batched `aioboto3` producer and a
+  null publisher; `RagRequestEvent` schema shared by producer and consumer;
+  completed and failed events from `RagService`; 429 accounting through the
+  LLM client; LocalStack in Compose with an init script creating the stream;
+  `/health` reporting the stream (`degraded`, not 503); consumer process with
+  stream-bound checkpoints, poison-record skipping, and date-partitioned
+  Parquet with `event_id` deduplication.
+  *Verified: 272 tests pass, including three against real LocalStack; three
+  deliberate defects (whole-batch resend, checkpoint before write, no event on
+  failure) were each caught; live run described under "Where things stand".*
+  *An external audit then found two defects, both fixed with tests that were
+  confirmed to fail without the fix: events lost on shutdown while a batch was
+  being collected, and 429s on the query embedding never reaching the events
+  (see "Event streaming conventions").*
 
 - [ ] **Step 7 — Polars analytics**
   `pl.scan_parquet` aggregation (counts, success rate, average and p95 latency,

@@ -18,6 +18,7 @@ from app.core.config import Settings, get_settings
 from app.db.session import get_session_from_factory
 from app.integrations.embeddings.base import EmbeddingClient
 from app.integrations.llm.base import LLMClient
+from app.integrations.streaming.base import EventPublisher
 from app.integrations.vector_store.pgvector_store import PgVectorStore
 from app.pipelines.rag_pipeline import RagPipeline
 from app.repositories.conversation_repository import ConversationRepository
@@ -110,12 +111,27 @@ LLMClientDep = Annotated[LLMClient, Depends(get_llm_client)]
 """Chat provider, selected by configuration."""
 
 
+def get_event_publisher(request: Request) -> EventPublisher:
+    """Return the event publisher created during startup.
+
+    One per process: it owns the buffer and the background sender, and a
+    per-request instance would have neither.
+    """
+    publisher: EventPublisher = request.app.state.event_publisher
+    return publisher
+
+
+EventPublisherDep = Annotated[EventPublisher, Depends(get_event_publisher)]
+"""Analytics event publisher, selected by configuration."""
+
+
 def get_rag_service(
     settings: SettingsDep,
     session: DbSessionDep,
     embedding_client: EmbeddingClientDep,
     llm_client: LLMClientDep,
     vector_store: VectorStoreDep,
+    publisher: EventPublisherDep,
 ) -> RagService:
     """Assemble the RAG service for this request."""
     pipeline = RagPipeline(
@@ -130,6 +146,8 @@ def get_rag_service(
     return RagService(
         pipeline=pipeline,
         conversations=ConversationRepository(session),
+        publisher=publisher,
+        provider=settings.llm_provider.value,
     )
 
 

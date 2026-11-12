@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
+from app.core.exceptions import LLMError
 from app.core.logging import get_logger
 from app.guardrails.context_guardrails import ContextPassage, build_context
 from app.guardrails.input_guardrails import check_question
@@ -60,6 +61,8 @@ class RagResult:
     request_id: uuid.UUID
 
     model: str
+    # retry_count and rate_limit_count cover the whole request: the query
+    # embedding and the model call. A 429 on either delays the same answer.
     input_tokens: int = 0
     output_tokens: int = 0
     retrieved_count: int = 0
@@ -67,6 +70,7 @@ class RagResult:
     latency_ms: int = 0
     llm_latency_ms: int = 0
     retry_count: int = 0
+    rate_limit_count: int = 0
     invented_sources: list[str] = field(default_factory=list)
 
     @property
@@ -104,28 +108,38 @@ class RagPipeline:
         self._session = session
         self._prompts = prompt_builder or PromptBuilder()
 
+    @property
+    def model_name(self) -> str:
+        """The configured chat model, for reporting requests that never reached it."""
+        return self._llm.model_name
+
     async def answer(
         self,
         question: str,
         *,
         conversation_id: uuid.UUID | None = None,
+        request_id: uuid.UUID | None = None,
     ) -> RagResult:
         """Answer one question.
+
+        `request_id` is accepted from the caller so that a failure can be
+        reported under the same id the request would have succeeded with: the
+        pipeline raises before it can return one.
 
         Raises:
             GuardrailViolation: The question was rejected before any work.
             LLMError: The model could not be reached.
         """
         started = time.perf_counter()
-        request_id = uuid.uuid4()
+        request_id = request_id or uuid.uuid4()
         conversation = conversation_id or uuid.uuid4()
 
         checked = check_question(question, max_length=self._settings.max_question_length)
 
-        query_vector = await self._embeddings.embed_query(checked.question)
+        query = await self._embeddings.embed_query(checked.question)
 
         chunks = await self._store.search(
-            query_vector,
+            query.vector,
             limit=self._settings.retrieval_top_k,
             # No floor here: the threshold has one owner, `build_context`. The
             # store applies `min_similarity` in Python *after* the LIMIT, so
@@ -173,16 +187,25 @@ class RagPipeline:
                 retrieved_count=0,
                 rejected_by_threshold=context.rejected_by_threshold,
                 latency_ms=int((time.perf_counter() - started) * 1000),
+                retry_count=query.retry_count,
+                rate_limit_count=query.rate_limit_count,
             )
 
         messages = self._prompts.build(checked.question, context.passages)
 
-        response = await self._llm.generate(
-            messages,
-            temperature=0.0,
-            max_output_tokens=MAX_ANSWER_TOKENS,
-            json_mode=True,
-        )
+        try:
+            response = await self._llm.generate(
+                messages,
+                temperature=0.0,
+                max_output_tokens=MAX_ANSWER_TOKENS,
+                json_mode=True,
+            )
+        except LLMError as exc:
+            # The model's error knows only its own retries. The embedding call
+            # before it may already have been throttled for the same request.
+            exc.retry_count += query.retry_count
+            exc.rate_limit_count += query.rate_limit_count
+            raise
 
         if response.was_truncated:
             # Worth naming: a truncated reply is usually invalid JSON, and
@@ -223,6 +246,7 @@ class RagPipeline:
             rejected_by_threshold=context.rejected_by_threshold,
             latency_ms=total_ms,
             llm_latency_ms=response.latency_ms,
-            retry_count=response.retry_count,
+            retry_count=query.retry_count + response.retry_count,
+            rate_limit_count=query.rate_limit_count + response.rate_limit_count,
             invented_sources=validated.invented_sources,
         )

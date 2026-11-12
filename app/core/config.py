@@ -42,6 +42,13 @@ class LLMProvider(StrEnum):
     OPENAI = "openai"
 
 
+class EventPublisherKind(StrEnum):
+    """Where analytics events go."""
+
+    NONE = "none"
+    KINESIS = "kinesis"
+
+
 class Settings(BaseSettings):
     """Application settings assembled from the environment."""
 
@@ -172,12 +179,47 @@ class Settings(BaseSettings):
     max_reaper_requeues: int = Field(default=3, ge=0)
 
     # --- AWS Kinesis ---
+    # `none` discards events (counted, and announced at startup), so the API
+    # runs without LocalStack the way LLM_PROVIDER=fake runs without OpenAI.
+    event_publisher: EventPublisherKind = EventPublisherKind.NONE
     aws_region: str = "eu-central-1"
     kinesis_stream_name: str = "rag-application-events"
     # Empty means real AWS; LocalStack sets this to http://localhost:4566
     kinesis_endpoint_url: str = ""
+    # Empty means the standard AWS credential chain (environment, profile,
+    # instance role) -- the normal way to authenticate on real infrastructure.
     aws_access_key_id: SecretStr = SecretStr("")
     aws_secret_access_key: SecretStr = SecretStr("")
+    # Short on purpose: these bound a background sender and a health probe,
+    # never a user request, and a hung stream should be noticed quickly.
+    kinesis_connect_timeout_seconds: float = Field(default=2.0, gt=0)
+    kinesis_read_timeout_seconds: float = Field(default=5.0, gt=0)
+
+    # --- Event producer (API side) ---
+    # Bounded so an outage drops events instead of growing memory until the API
+    # itself falls over. Drops are counted and logged.
+    event_buffer_size: int = Field(default=1000, gt=0)
+    # PutRecords accepts at most 500 records per call.
+    event_batch_size: int = Field(default=100, gt=0, le=500)
+    # Longest an event waits in the buffer for companions before being sent.
+    event_flush_interval_seconds: float = Field(default=1.0, gt=0)
+    event_max_attempts: int = Field(default=3, gt=0)
+    event_shutdown_timeout_seconds: float = Field(default=5.0, gt=0)
+
+    # --- Event consumer ---
+    # Records requested per GetRecords call (the API allows up to 10000).
+    kinesis_batch_size: int = Field(default=100, gt=0, le=10000)
+    # Kinesis allows five GetRecords calls per second per shard, shared by every
+    # consumer of that shard; one per second leaves room for others.
+    consumer_poll_interval_seconds: float = Field(default=1.0, gt=0)
+    # A Parquet file per poll would be thousands of tiny files a day, which is
+    # what slows every scan_parquet in step 7. Events are buffered until either
+    # limit is reached.
+    consumer_flush_interval_seconds: float = Field(default=10.0, gt=0)
+    consumer_flush_max_events: int = Field(default=1000, gt=0)
+    # Where the consumer records how far it has read each shard. Without it,
+    # every restart re-reads the whole retention window.
+    consumer_checkpoint_path: str = "data/consumer/checkpoints.json"
 
     # --- Upload storage ---
     # Where the API puts an uploaded file for the worker to pick up. Sending the

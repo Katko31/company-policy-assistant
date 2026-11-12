@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install hooks dev worker worker-status beat sweep seed lint lint-imports format typecheck test test-integration check check-all check-provider env require-env \
+.PHONY: help install hooks dev worker worker-status beat sweep consumer seed lint lint-imports format typecheck test test-integration check check-all check-provider env require-env \
         up up-all down logs psql migrate migrate-down migration reset-db
 
 help:  ## Show available commands
@@ -30,13 +30,15 @@ require-env:  ## Fail with a clear message when .env is missing
 		exit 1; \
 	}
 
-up: require-env  ## Start infrastructure (PostgreSQL); the API runs on the host
+up: require-env  ## Start infrastructure (PostgreSQL, Redis, LocalStack); the API runs on the host
 	docker compose up -d
-	@echo "Waiting for PostgreSQL to become healthy..."
-	@until [ "$$(docker inspect --format='{{.State.Health.Status}}' policy-postgres 2>/dev/null)" = "healthy" ]; do \
-		sleep 1; \
+	@for c in policy-postgres policy-redis policy-localstack; do \
+		echo "Waiting for $$c to become healthy..."; \
+		until [ "$$(docker inspect --format='{{.State.Health.Status}}' $$c 2>/dev/null)" = "healthy" ]; do \
+			sleep 1; \
+		done; \
 	done
-	@echo "PostgreSQL is ready."
+	@echo "Infrastructure is ready."
 
 up-all: require-env  ## Start everything in containers: migrations run before the API
 	docker compose --profile full up -d --build
@@ -84,6 +86,9 @@ beat:  ## Run the scheduler that triggers the recovery sweep
 sweep:  ## Run one recovery sweep now, without waiting for the schedule
 	uv run python -c "from app.worker import recover_stranded_documents as t; print(t())"
 
+consumer:  ## Run the events consumer: Kinesis -> date-partitioned Parquet in EVENTS_DATA_PATH
+	uv run python -m consumer
+
 seed:  ## Upload sample_data/ through the API and wait until searchable (needs dev + worker)
 	uv run python -m scripts.seed
 
@@ -109,10 +114,10 @@ lint-imports:  ## Check architectural boundaries between layers
 test:  ## Run the test suite (integration tests skip without a database)
 	uv run pytest -v
 
-test-integration:  ## Run integration tests, FAILING if the database is unavailable
-	uv run pytest tests/integration --require-db -v
+test-integration:  ## Run integration tests, FAILING if the database or LocalStack is unavailable
+	uv run pytest tests/integration --require-db --require-localstack -v
 
 check: lint typecheck lint-imports test  ## Full check: style, types, boundaries, tests
 
 check-all: lint typecheck lint-imports  ## Full check; integration tests must run, not skip
-	uv run pytest --require-db
+	uv run pytest --require-db --require-localstack

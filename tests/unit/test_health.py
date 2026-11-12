@@ -101,3 +101,62 @@ def test_health_does_not_leak_infrastructure_details(
 def test_docs_available_outside_production(healthy_client: TestClient) -> None:
     """Swagger UI is served in the local environment."""
     assert healthy_client.get("/docs").status_code == 200
+
+
+class _StreamStub:
+    def __init__(self, *, reachable: bool) -> None:
+        self._reachable = reachable
+
+    async def ping(self) -> bool:
+        return self._reachable
+
+
+def _client_with_stream(*, reachable: bool) -> Iterator[TestClient]:
+    from app.api.dependencies import get_event_publisher
+    from app.core.config import EventPublisherKind, Settings, get_settings
+
+    app: FastAPI = create_app()
+    app.dependency_overrides[get_db_engine] = lambda: _FakeEngine(healthy=True)
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        event_publisher=EventPublisherKind.KINESIS
+    )
+    app.dependency_overrides[get_event_publisher] = lambda: _StreamStub(reachable=reachable)
+    with TestClient(app) as client:
+        yield client
+
+
+def test_event_stream_is_reported_as_not_configured_when_off(
+    healthy_client: TestClient,
+) -> None:
+    """Tests force EVENT_PUBLISHER=none, so this is also the default here."""
+    body = healthy_client.get("/health").json()
+
+    assert body["components"]["event_stream"] == "not_configured"
+    assert body["status"] == "ok"
+
+
+@pytest.fixture
+def stream_up_client() -> Iterator[TestClient]:
+    yield from _client_with_stream(reachable=True)
+
+
+@pytest.fixture
+def stream_down_client() -> Iterator[TestClient]:
+    yield from _client_with_stream(reachable=False)
+
+
+def test_reachable_event_stream_is_ok(stream_up_client: TestClient) -> None:
+    body = stream_up_client.get("/health").json()
+
+    assert body["components"]["event_stream"] == "ok"
+    assert body["status"] == "ok"
+
+
+def test_unreachable_event_stream_degrades_without_503(stream_down_client: TestClient) -> None:
+    """Answers do not depend on the stream; a 503 would let an orchestrator
+    restart a working API over lost analytics."""
+    response = stream_down_client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "degraded"
+    assert response.json()["components"]["event_stream"] == "unavailable"

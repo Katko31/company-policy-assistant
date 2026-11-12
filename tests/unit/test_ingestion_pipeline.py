@@ -11,6 +11,7 @@ import uuid
 import pytest
 
 from app.core.exceptions import IngestionError
+from app.integrations.embeddings.base import QueryEmbedding
 from app.integrations.vector_store.base import ChunkToStore
 from app.pipelines.ingestion_pipeline import IngestionPipeline
 
@@ -30,8 +31,8 @@ class _RecordingEmbedder:
         self._journal.append("embed")
         return [[0.0] * 1535 + [1.0] for _ in texts]
 
-    async def embed_query(self, text: str) -> list[float]:
-        return [0.0] * 1535 + [1.0]
+    async def embed_query(self, text: str) -> QueryEmbedding:
+        return QueryEmbedding([0.0] * 1535 + [1.0])
 
 
 class _FakeDocument:

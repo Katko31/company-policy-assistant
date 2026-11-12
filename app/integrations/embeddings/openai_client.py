@@ -40,8 +40,9 @@ from app.core.exceptions import (
     LLMTimeoutError,
 )
 from app.core.logging import get_logger
+from app.integrations.embeddings.base import QueryEmbedding
 from app.integrations.openai_common import build_client
-from app.integrations.retry import is_retryable
+from app.integrations.retry import RetryTally, is_retryable
 
 logger = get_logger(__name__)
 
@@ -99,15 +100,18 @@ class OpenAIEmbeddingClient:
         vectors: list[list[float]] = []
         for start in range(0, len(texts), _MAX_BATCH_SIZE):
             batch = texts[start : start + _MAX_BATCH_SIZE]
-            vectors.extend(await self._embed_batch(batch))
+            batch_vectors, _ = await self._embed_batch(batch)
+            vectors.extend(batch_vectors)
         return vectors
 
-    async def embed_query(self, text: str) -> list[float]:
-        """Embed a single query."""
-        vectors = await self._embed_batch([text])
-        return vectors[0]
+    async def embed_query(self, text: str) -> QueryEmbedding:
+        """Embed a single query, reporting what the call cost."""
+        vectors, tally = await self._embed_batch([text])
+        return QueryEmbedding(
+            vectors[0], retry_count=tally.retries, rate_limit_count=tally.rate_limited
+        )
 
-    async def _embed_batch(self, texts: list[str]) -> list[list[float]]:
+    async def _embed_batch(self, texts: list[str]) -> tuple[list[list[float]], RetryTally]:
         """Call the API, retrying transient failures, then normalise errors.
 
         Order matters here and is easy to get backwards: retrying must wrap the
@@ -116,19 +120,22 @@ class OpenAIEmbeddingClient:
         recognise, and every failure would be judged non-retryable -- retries
         configured, present in the code, and silently never firing.
         """
+        tally = RetryTally()
         try:
             async for attempt in AsyncRetrying(
                 stop=stop_after_attempt(self._max_retries + 1),
                 wait=wait_exponential_jitter(initial=0.5, max=8.0, jitter=0.5),
                 retry=retry_if_exception(is_retryable),
+                before_sleep=tally.before_sleep,
                 reraise=True,
             ):
                 with attempt:
+                    tally.start_attempt(attempt.retry_state.attempt_number)
                     vectors = await self._embed_once(texts)
         except Exception as exc:
-            raise self._normalise(exc) from exc
+            raise tally.failed(exc, self._normalise(exc)) from exc
 
-        return vectors
+        return vectors, tally
 
     async def _embed_once(self, texts: list[str]) -> list[list[float]]:
         """One attempt against the provider, raising raw SDK errors."""
@@ -161,7 +168,7 @@ class OpenAIEmbeddingClient:
                 )
         return vectors
 
-    def _normalise(self, error: Exception) -> Exception:
+    def _normalise(self, error: Exception) -> LLMError:
         """Translate a vendor failure into a domain exception.
 
         Domain errors raised by the size check pass through unchanged: they are

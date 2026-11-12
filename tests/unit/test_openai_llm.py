@@ -53,3 +53,85 @@ def test_sdk_environment_variables_are_not_consulted(monkeypatch: pytest.MonkeyP
     client = OpenAILLMClient(_settings())
 
     assert str(client._client.base_url).startswith("https://api.openai.com/")
+
+
+class TestRateLimitAccounting:
+    """429s are counted even when a retry absorbs them.
+
+    Analytics report a 429 count; if only requests that finally *failed* with
+    429 were counted, a provider throttling every other call would report zero
+    for as long as retries kept winning.
+    """
+
+    @staticmethod
+    def _rate_limit() -> Exception:
+        import httpx
+        from openai import RateLimitError
+
+        request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+        return RateLimitError(
+            "rate limited", response=httpx.Response(429, request=request), body=None
+        )
+
+    @staticmethod
+    def _completion() -> Any:
+        from openai.types.chat import ChatCompletion
+
+        return ChatCompletion.model_validate(
+            {
+                "id": "c",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "gpt-4o-mini",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "{}"},
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
+            }
+        )
+
+    @staticmethod
+    def _client(monkeypatch: pytest.MonkeyPatch, outcomes: list[Any]) -> OpenAILLMClient:
+        from tenacity import wait_none
+
+        monkeypatch.setattr(
+            "app.integrations.llm.openai_client.wait_exponential_jitter",
+            lambda **kwargs: wait_none(),
+        )
+        client = OpenAILLMClient(_settings(llm_max_retries=3))
+
+        async def scripted(*args: Any, **kwargs: Any) -> Any:
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        monkeypatch.setattr(client, "_call", scripted)
+        return client
+
+    async def test_absorbed_429s_are_reported_on_the_response(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        client = self._client(
+            monkeypatch, [self._rate_limit(), self._rate_limit(), self._completion()]
+        )
+
+        response = await client.generate([])
+
+        assert (response.retry_count, response.rate_limit_count) == (2, 2)
+
+    async def test_exhausted_retries_report_every_429_on_the_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app.core.exceptions import LLMRateLimitError
+
+        client = self._client(monkeypatch, [self._rate_limit() for _ in range(4)])
+
+        with pytest.raises(LLMRateLimitError) as exc_info:
+            await client.generate([])
+
+        assert (exc_info.value.retry_count, exc_info.value.rate_limit_count) == (3, 4)

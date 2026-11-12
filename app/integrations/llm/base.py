@@ -41,6 +41,9 @@ class LLMResponse:
     output_tokens: int = 0
     latency_ms: int = 0
     retry_count: int = 0
+    # 429s absorbed by retries before this response arrived. Not derivable from
+    # retry_count: a retry can follow a timeout or a 503 just as well.
+    rate_limit_count: int = 0
     finish_reason: str = "stop"
     extra: dict[str, str] = field(default_factory=dict)
 

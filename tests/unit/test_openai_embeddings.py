@@ -172,3 +172,62 @@ def test_connect_timeout_is_separate_from_request_timeout() -> None:
     assert not isinstance(timeout, float | None)
     assert timeout.connect == 2
     assert timeout.read == 30
+
+
+class TestRateLimitAccounting:
+    """The query embedding runs before the model on every question, so its 429s
+    must reach the analytics events just as the model's do."""
+
+    @staticmethod
+    def _rate_limit() -> Exception:
+        import httpx
+        from openai import RateLimitError
+
+        request = httpx.Request("POST", "https://api.openai.com/v1/embeddings")
+        return RateLimitError(
+            "rate limited", response=httpx.Response(429, request=request), body=None
+        )
+
+    def _throttled_client(
+        self, monkeypatch: pytest.MonkeyPatch, failures: int
+    ) -> OpenAIEmbeddingClient:
+        from tenacity import wait_none
+
+        monkeypatch.setattr(
+            "app.integrations.embeddings.openai_client.wait_exponential_jitter",
+            lambda **kwargs: wait_none(),
+        )
+        client, recorder = _client(_settings(llm_max_retries=3))
+        real_create = recorder.embeddings.create
+        remaining = [failures]
+
+        async def create(**kwargs: Any) -> Any:
+            if remaining[0] > 0:
+                remaining[0] -= 1
+                raise self._rate_limit()
+            return await real_create(**kwargs)
+
+        recorder.embeddings.create = create  # type: ignore[method-assign]
+        return client
+
+    async def test_absorbed_429s_are_reported_with_the_vector(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        client = self._throttled_client(monkeypatch, failures=2)
+
+        query = await client.embed_query("hotel policy")
+
+        assert len(query.vector) == 1536
+        assert (query.retry_count, query.rate_limit_count) == (2, 2)
+
+    async def test_exhausted_retries_report_every_429_on_the_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app.core.exceptions import LLMRateLimitError
+
+        client = self._throttled_client(monkeypatch, failures=10)
+
+        with pytest.raises(LLMRateLimitError) as exc_info:
+            await client.embed_query("hotel policy")
+
+        assert (exc_info.value.retry_count, exc_info.value.rate_limit_count) == (3, 4)

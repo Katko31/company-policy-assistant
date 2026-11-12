@@ -33,7 +33,6 @@ from openai import (
 from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 from tenacity import (
     AsyncRetrying,
-    RetryCallState,
     retry_if_exception,
     stop_after_attempt,
     wait_exponential_jitter,
@@ -50,7 +49,7 @@ from app.core.exceptions import (
 from app.core.logging import get_logger
 from app.integrations.llm.base import LLMResponse, PromptMessage
 from app.integrations.openai_common import build_client
-from app.integrations.retry import is_retryable
+from app.integrations.retry import RetryTally, is_retryable
 
 logger = get_logger(__name__)
 
@@ -99,11 +98,7 @@ class OpenAILLMClient:
             [{"role": message.role.value, "content": message.content} for message in messages],
         )
         started = time.perf_counter()
-        attempts = 0
-
-        def _record(state: RetryCallState) -> None:
-            nonlocal attempts
-            attempts = state.attempt_number
+        tally = RetryTally()
 
         try:
             async for attempt in AsyncRetrying(
@@ -113,11 +108,11 @@ class OpenAILLMClient:
                 # overload at each attempt.
                 wait=wait_exponential_jitter(initial=0.5, max=8.0, jitter=0.5),
                 retry=retry_if_exception(is_retryable),
-                before_sleep=_record,
+                before_sleep=tally.before_sleep,
                 reraise=True,
             ):
                 with attempt:
-                    attempts = attempt.retry_state.attempt_number
+                    tally.start_attempt(attempt.retry_state.attempt_number)
                     completion = await self._call(
                         payload,
                         temperature=temperature,
@@ -125,7 +120,7 @@ class OpenAILLMClient:
                         json_mode=json_mode,
                     )
         except Exception as exc:
-            raise self._normalise(exc) from exc
+            raise tally.failed(exc, self._normalise(exc)) from exc
 
         latency_ms = int((time.perf_counter() - started) * 1000)
         choice = completion.choices[0]
@@ -137,7 +132,8 @@ class OpenAILLMClient:
             input_tokens=usage.prompt_tokens if usage else 0,
             output_tokens=usage.completion_tokens if usage else 0,
             latency_ms=latency_ms,
-            retry_count=max(attempts - 1, 0),
+            retry_count=tally.retries,
+            rate_limit_count=tally.rate_limited,
             # Non-optional in the SDK's types, so no fallback is needed.
             finish_reason=choice.finish_reason,
         )

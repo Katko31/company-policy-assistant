@@ -8,7 +8,23 @@ from anything, so an adapter cannot accidentally acquire behaviour from a base
 class, and structural typing checks the contract at type-check time.
 """
 
+from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
+
+
+@dataclass(frozen=True, slots=True)
+class QueryEmbedding:
+    """A query vector together with what it cost to obtain.
+
+    The counterpart of `LLMResponse` for the chat model. The query embedding
+    runs first on every question, so a provider throttling it is exactly as
+    visible to the user as one throttling the model -- and must be just as
+    visible in the analytics events. A bare vector had nowhere to carry that.
+    """
+
+    vector: list[float]
+    retry_count: int = 0
+    rate_limit_count: int = 0
 
 
 @runtime_checkable
@@ -39,8 +55,8 @@ class EmbeddingClient(Protocol):
         """
         ...
 
-    async def embed_query(self, text: str) -> list[float]:
-        """Embed a single search query.
+    async def embed_query(self, text: str) -> QueryEmbedding:
+        """Embed a single search query, reporting retries and 429s.
 
         Separate from `embed_texts` because some providers distinguish between
         indexing and query embeddings; keeping the distinction in the interface

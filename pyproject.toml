@@ -25,6 +25,15 @@ dependencies = [
     "celery>=5.4",
     "redis>=5.2",
     "aioboto3>=13",
+    # Observability. Business code uses only opentelemetry-api; the SDK, the
+    # exporter and the instrumentations are wired in by the composition roots.
+    "opentelemetry-api>=1.30",
+    "opentelemetry-sdk>=1.30",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.30",
+    "opentelemetry-instrumentation-fastapi>=0.67b1",
+    "opentelemetry-instrumentation-httpx>=0.67b1",
+    "opentelemetry-instrumentation-sqlalchemy>=0.67b1",
+    "opentelemetry-instrumentation-celery>=0.67b1",
 ]
 
 [dependency-groups]
@@ -56,6 +65,7 @@ select = [
     "S",     # flake8-bandit - basic security checks
     "C4",    # flake8-comprehensions
     "RUF",   # ruff-specific
+    "TID251", # banned imports, configured below
 ]
 ignore = [
     "S101",  # assert is allowed (used in tests)
@@ -64,8 +74,22 @@ ignore = [
 # All code, comments and docstrings in this project are English, so any
 # Cyrillic look-alike character is a genuine mistake worth catching.
 
+# Code writes spans and metrics against opentelemetry-api, which is a no-op
+# until a provider is installed. The SDK, the exporters and the
+# instrumentations decide where telemetry goes and start threads; only the
+# composition roots may touch them. import-linter cannot express this: it
+# treats an external package as one unit and rejects `opentelemetry.sdk`.
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"opentelemetry.sdk".msg = "Install providers in app/core/telemetry.py; use opentelemetry-api here."
+"opentelemetry.exporter".msg = "Exporters are configured in app/core/telemetry.py only."
+"opentelemetry.instrumentation".msg = "Instrumentation is wired by the composition roots only."
+
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S105", "S106"]  # hardcoded test "passwords" are fine in fixtures
+"tests/**" = ["S105", "S106", "TID251"]  # hardcoded test "passwords" are fine in fixtures
+# The composition roots: the only places that install or wire telemetry.
+"app/core/telemetry.py" = ["TID251"]
+# Only `suppress_instrumentation`, a context flag; it installs nothing.
+"app/core/tracing.py" = ["TID251"]
 
 [tool.mypy]
 python_version = "3.12"

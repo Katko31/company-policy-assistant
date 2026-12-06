@@ -47,4 +47,8 @@ imports OpenAI, AWS, Celery or Redis SDKs.
   account token.
 - Known gap: events still in the buffer are lost if the process is killed (clean
   shutdown flushes, bounded by `EVENT_SHUTDOWN_TIMEOUT_SECONDS`).
-- `PublisherStats` exists but is exported only in step 8.
+- `PublisherStats` is exported as `events.publisher.*` observable counters,
+  labelled `publisher`. Events still buffered = `accepted − published −
+  dropped`; no separate gauge.
+- `RetryTally.report` exports retries and 429s (`provider.*`, label `client`)
+  once per call, in a `finally` after `failed` so the final 429 is counted.

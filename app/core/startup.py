@@ -9,6 +9,8 @@ that happens to exercise the contradiction, which is slower to diagnose, wastes
 whatever work preceded it, and reaches the user as an opaque 500.
 """
 
+from urllib.parse import urlsplit
+
 from app.core.config import LLMProvider, Settings
 from app.core.exceptions import ConfigurationError
 from app.core.logging import get_logger
@@ -141,11 +143,76 @@ def verify_reaper_threshold(settings: Settings) -> None:
     )
 
 
+def verify_otlp_endpoint(settings: Settings) -> None:
+    """Ensure the OTLP endpoint is a usable gRPC address when telemetry is on.
+
+    A malformed endpoint is not an error the exporter reports at startup: it
+    accepts the string, then fails every export on a background thread, and
+    the only symptom is an empty Grafana. The usual mistakes are a bare
+    `localhost:4317` (no scheme, so the exporter cannot tell whether to use TLS)
+    and the HTTP port 4318, which speaks a different protocol.
+
+    Raises:
+        ConfigurationError: Telemetry is enabled and the endpoint is unusable.
+    """
+    if not settings.otel_enabled:
+        return
+
+    # The value is never quoted back: an address with credentials in it would
+    # otherwise end up in the log through this very error.
+    try:
+        parts = urlsplit(settings.otlp_endpoint)
+        port = parts.port
+    except ValueError:  # a malformed IPv6 host or a non-numeric port
+        parts, port = None, None
+
+    if parts is None or parts.scheme not in {"http", "https"} or not parts.hostname or port is None:
+        raise ConfigurationError(
+            "OTLP_ENDPOINT is not a usable gRPC address",
+            detail=(
+                "Give a scheme, host and port, for example http://localhost:4317: "
+                "http means plaintext, https means TLS."
+            ),
+        )
+    if parts.username is not None or parts.password is not None:
+        raise ConfigurationError(
+            "OTLP_ENDPOINT must not contain credentials",
+            detail=(
+                "The address is logged at startup. Collector authentication "
+                "belongs in headers, which this application does not send."
+            ),
+        )
+    if port == 4318:
+        raise ConfigurationError(
+            "OTLP_ENDPOINT points at the OTLP/HTTP port",
+            detail=(
+                "4318 is the Collector's HTTP receiver; the exporters here speak "
+                "gRPC, which the Collector serves on 4317."
+            ),
+        )
+
+
+def safe_otlp_endpoint(endpoint: str) -> str:
+    """The endpoint as scheme://host:port, safe to log whatever it contains."""
+    try:
+        parts = urlsplit(endpoint)
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return "<invalid>"
+    if not parts.scheme or not host:
+        return "<invalid>"
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{parts.scheme}://{host}" + (f":{port}" if port is not None else "")
+
+
 def run_startup_checks(settings: Settings) -> None:
     """Run every consistency check. Called from `lifespan`."""
     verify_embedding_dimensions(settings)
     verify_embedding_model_width(settings)
     verify_reaper_threshold(settings)
+    verify_otlp_endpoint(settings)
     logger.info(
         "Startup checks passed",
         extra={"embedding_dimensions": settings.embedding_dimensions},

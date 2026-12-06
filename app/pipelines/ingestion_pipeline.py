@@ -32,12 +32,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError, IngestionError
 from app.core.logging import get_logger
+from app.core.tracing import span
 from app.db.models import DocumentStatus
 from app.integrations.embeddings.base import EmbeddingClient
 from app.integrations.vector_store.base import ChunkToStore
 from app.integrations.vector_store.pgvector_store import PgVectorStore
 from app.repositories.document_repository import DocumentRepository
-from app.services.extraction import detect_content_type, extract_chunks
+from app.services.chunking import TextChunk
+from app.services.extraction import SupportedContentType, detect_content_type, extract_chunks
 
 logger = get_logger(__name__)
 
@@ -96,8 +98,52 @@ class IngestionPipeline:
             IngestionError: The file cannot be processed.
         """
         # --- Phase 1: no database work ------------------------------------
-        content_type = detect_content_type(filename, declared_content_type)
+        # Spans carry sizes and types only: never the file name, which is
+        # user-supplied text.
+        with span("ingestion.extract", {"ingestion.bytes": len(content)}) as current:
+            content_type = detect_content_type(filename, declared_content_type)
+            current.set_attribute("ingestion.content_type", content_type.value)
+            chunks = self._extract(content, content_type, filename)
+            current.set_attribute("ingestion.chunks", len(chunks))
 
+        logger.info(
+            "Document extracted",
+            extra={
+                "document_filename": filename,
+                "content_type": content_type.value,
+                "chunk_count": len(chunks),
+            },
+        )
+
+        # The slow, remote step. Still outside any transaction.
+        with span("ingestion.embed", {"ingestion.chunks": len(chunks)}):
+            embeddings = await self._embed_in_batches([chunk.text for chunk in chunks])
+
+        # --- Phase 2: short transaction -----------------------------------
+        with span("ingestion.store") as current:
+            stored = await self._store(document_id, chunks, embeddings)
+            current.set_attribute("ingestion.chunks_stored", stored)
+
+        logger.info(
+            "Document ingested",
+            extra={
+                "document_id": str(document_id),
+                "document_filename": filename,
+                "chunk_count": stored,
+            },
+        )
+        return IngestionResult(
+            document_id=document_id,
+            filename=filename,
+            chunk_count=stored,
+            status=DocumentStatus.READY,
+        )
+
+    @staticmethod
+    def _extract(
+        content: bytes, content_type: SupportedContentType, filename: str
+    ) -> list[TextChunk]:
+        """Extract and chunk the text, normalising unexpected failures."""
         try:
             chunks = extract_chunks(content, content_type)
         except AppError:
@@ -112,20 +158,12 @@ class IngestionPipeline:
 
         if not chunks:
             raise IngestionError("The document produced no text to index.")
+        return chunks
 
-        logger.info(
-            "Document extracted",
-            extra={
-                "document_filename": filename,
-                "content_type": content_type.value,
-                "chunk_count": len(chunks),
-            },
-        )
-
-        # The slow, remote step. Still outside any transaction.
-        embeddings = await self._embed_in_batches([chunk.text for chunk in chunks])
-
-        # --- Phase 2: short transaction -----------------------------------
+    async def _store(
+        self, document_id: uuid.UUID, chunks: list[TextChunk], embeddings: list[list[float]]
+    ) -> int:
+        """Replace the document's chunks and mark it ready; returns the count stored."""
         document = await self._repository.get(document_id)
         if document is None:
             raise IngestionError(
@@ -154,21 +192,7 @@ class IngestionPipeline:
             "embedding_model": self._embeddings.model_name,
         }
         await self._repository.mark_ready(document, stored)
-
-        logger.info(
-            "Document ingested",
-            extra={
-                "document_id": str(document_id),
-                "document_filename": filename,
-                "chunk_count": stored,
-            },
-        )
-        return IngestionResult(
-            document_id=document_id,
-            filename=filename,
-            chunk_count=stored,
-            status=DocumentStatus.READY,
-        )
+        return stored
 
     async def _embed_in_batches(self, texts: list[str]) -> list[list[float]]:
         """Embed texts in bounded batches, preserving order."""

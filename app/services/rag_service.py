@@ -24,6 +24,8 @@ from collections.abc import Callable
 
 from app.core.exceptions import AppError, GuardrailViolation, LLMError
 from app.core.logging import get_logger
+from app.core.metrics import record_chat_request, record_llm_tokens
+from app.core.tracing import mark_error, span
 from app.integrations.streaming.base import EventPublisher
 from app.pipelines.rag_pipeline import RagPipeline, RagResult
 from app.repositories.conversation_repository import ConversationRepository
@@ -58,52 +60,100 @@ class RagService:
         request_id = uuid.uuid4()
         started = time.perf_counter()
 
-        try:
-            result = await self._pipeline.answer(
-                question, conversation_id=conversation_id, request_id=request_id
-            )
-        except Exception as exc:
-            self._publish_failure(
-                exc,
-                request_id=request_id,
-                conversation_id=conversation_id,
-                latency_ms=int((time.perf_counter() - started) * 1000),
-            )
-            raise
+        # The span's outcome attributes use the event's vocabulary (status,
+        # error_code), so a trace and its analytics event say the same thing.
+        with span("rag.request", {"rag.request_id": str(request_id)}) as current:
+            try:
+                result = await self._pipeline.answer(
+                    question, conversation_id=conversation_id, request_id=request_id
+                )
+            except Exception as exc:
+                latency_ms = int((time.perf_counter() - started) * 1000)
+                status, error_code = self._publish_failure(
+                    exc,
+                    request_id=request_id,
+                    conversation_id=conversation_id,
+                    latency_ms=latency_ms,
+                )
+                current.set_attribute("rag.status", status.value)
+                # Recorded inside the span, so the histogram's exemplars link
+                # to this trace.
+                record_chat_request(
+                    status=status.value,
+                    error_code=error_code,
+                    duration_seconds=latency_ms / 1000,
+                )
+                raise
 
-        stored = await self._record_exchange(question, result)
-        self._publish_success(
-            result, latency_ms=int((time.perf_counter() - started) * 1000), stored=stored
-        )
+            stored = await self._record_exchange(question, result)
+            # One latency for the event and the metric, so they cannot differ.
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            self._publish_success(result, latency_ms=latency_ms, stored=stored)
+            self._record_success_metrics(result, latency_ms=latency_ms, stored=stored)
+            current.set_attributes(
+                {
+                    "rag.status": RequestStatus.SUCCESS.value,
+                    "rag.retrieved_chunks": result.retrieved_count,
+                    "rag.sufficient_context": result.sufficient_context,
+                    "rag.conversation_stored": stored,
+                }
+            )
+            if not stored:
+                # Not an error status: the user got the answer. The attribute
+                # is what makes these requests findable in Tempo.
+                current.set_attribute("error.type", "conversation_storage_error")
         return result
 
+    @staticmethod
+    def _record_success_metrics(result: RagResult, *, latency_ms: int, stored: bool) -> None:
+        called_model = result.retrieved_count > 0
+        record_chat_request(
+            status=RequestStatus.SUCCESS.value,
+            error_code=None if stored else "conversation_storage_error",
+            duration_seconds=latency_ms / 1000,
+            retrieved_chunks=result.retrieved_count,
+            # Same rule as the event's llm_latency: only requests that reached
+            # the model, judged by retrieval, not by a non-zero latency.
+            llm_duration_seconds=result.llm_latency_ms / 1000 if called_model else None,
+            stored=stored,
+        )
+        if called_model:
+            record_llm_tokens(
+                model=result.model,
+                input_tokens=result.input_tokens,
+                output_tokens=result.output_tokens,
+            )
+
     async def _record_exchange(self, question: str, result: RagResult) -> bool:
-        try:
-            await self._conversations.store_exchange(
-                result.conversation_id,
-                question=question,
-                answer=result.answer,
-                metadata={
-                    "request_id": str(result.request_id),
-                    "model": result.model,
-                    "sources": [passage.source_id for passage in result.passages],
-                    "input_tokens": result.input_tokens,
-                    "output_tokens": result.output_tokens,
-                    "latency_ms": result.latency_ms,
-                    "retry_count": result.retry_count,
-                    "sufficient_context": result.sufficient_context,
-                },
-            )
-        except Exception as exc:
-            # The answer exists and the model call is already billed. Failing
-            # the request now would discard a correct result over bookkeeping.
-            logger.exception(
-                "Failed to record the conversation; returning the answer anyway",
-                extra={"request_id": str(result.request_id)},
-                exc_info=exc,
-            )
-            return False
-        return True
+        with span("conversation.store") as current:
+            try:
+                await self._conversations.store_exchange(
+                    result.conversation_id,
+                    question=question,
+                    answer=result.answer,
+                    metadata={
+                        "request_id": str(result.request_id),
+                        "model": result.model,
+                        "sources": [passage.source_id for passage in result.passages],
+                        "input_tokens": result.input_tokens,
+                        "output_tokens": result.output_tokens,
+                        "latency_ms": result.latency_ms,
+                        "retry_count": result.retry_count,
+                        "sufficient_context": result.sufficient_context,
+                    },
+                )
+            except Exception as exc:
+                # The answer exists and the model call is already billed.
+                # Failing the request now would discard a correct result over
+                # bookkeeping.
+                logger.exception(
+                    "Failed to record the conversation; returning the answer anyway",
+                    extra={"request_id": str(result.request_id)},
+                    exc_info=exc,
+                )
+                mark_error(current, exc)
+                return False
+            return True
 
     def _publish_success(self, result: RagResult, *, latency_ms: int, stored: bool) -> None:
         self._publish(
@@ -135,7 +185,7 @@ class RagService:
         request_id: uuid.UUID,
         conversation_id: uuid.UUID | None,
         latency_ms: int,
-    ) -> None:
+    ) -> tuple[RequestStatus, str]:
         if isinstance(error, GuardrailViolation):
             status = RequestStatus.REJECTED
         else:
@@ -161,6 +211,7 @@ class RagService:
             ),
             request_id=request_id,
         )
+        return status, error_code
 
     def _publish(self, build: Callable[[], RagRequestEvent], *, request_id: uuid.UUID) -> None:
         """Build and hand over an event; nothing that goes wrong here propagates.

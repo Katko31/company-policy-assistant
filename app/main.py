@@ -11,6 +11,7 @@ shutdown.
 
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import asdict
 
 from fastapi import FastAPI
 
@@ -18,7 +19,9 @@ from app.api.routes import analytics, chat, documents, health
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import get_logger, setup_logging
+from app.core.metrics import observe_counters, prime_api_series
 from app.core.startup import run_startup_checks
+from app.core.telemetry import instrument_app, setup_telemetry
 from app.db.session import create_engine, create_session_factory, dispose_engine
 from app.integrations.embeddings.factory import create_embedding_client
 from app.integrations.llm.factory import create_llm_client
@@ -55,6 +58,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # that happens to exercise them.
     run_startup_checks(settings)
 
+    # Installed before anything that makes network calls, so the engine and
+    # the OpenAI HTTP client below are built already instrumented.
+    telemetry = setup_telemetry(settings)
+
     # Creating the engine does not connect: the pool fills lazily on first use.
     # Startup therefore does not fail when the database is briefly unavailable,
     # and /health reports the real state instead.
@@ -73,10 +80,28 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.task_queue = CeleryTaskQueue(celery_app)
 
     async with AsyncExitStack() as stack:
+        # Registered first, so it runs last: spans from flushing the event
+        # publisher are still exported. A flush, not a shutdown: the providers
+        # are global for the life of the process and cannot be replaced, so a
+        # second lifespan in the same process must find them still running.
+        # They are shut down at process exit (`setup_telemetry`).
+        stack.callback(telemetry.flush, settings.otel_export_timeout_seconds)
+        if telemetry.enabled:
+            prime_api_series()
         # Opens the Kinesis client and starts the background sender; the stack
         # flushes buffered events and closes the client on shutdown, before
         # the database pool goes away.
-        app.state.event_publisher = await create_event_publisher(settings, stack)
+        publisher = await create_event_publisher(settings, stack)
+        app.state.event_publisher = publisher
+        if telemetry.enabled:
+            # The publisher's own totals, read at each collection. With the
+            # `none` publisher every event shows up as dropped -- which is
+            # exactly what that setting does.
+            observe_counters(
+                "events.publisher",
+                lambda: asdict(publisher.stats),
+                labels={"publisher": settings.event_publisher.value},
+            )
         yield
 
     await dispose_engine(engine)
@@ -106,6 +131,10 @@ def create_app() -> FastAPI:
     )
 
     register_exception_handlers(app)
+    if settings.otel_enabled:
+        # The one piece of telemetry wired here rather than in `lifespan`:
+        # middleware cannot be added once the application has started.
+        instrument_app(app)
     app.include_router(health.router)
     app.include_router(documents.router)
     app.include_router(chat.router)

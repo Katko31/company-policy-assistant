@@ -47,6 +47,7 @@ from app.core.exceptions import (
     LLMTimeoutError,
 )
 from app.core.logging import get_logger
+from app.core.tracing import span
 from app.integrations.llm.base import LLMResponse, PromptMessage
 from app.integrations.openai_common import build_client
 from app.integrations.retry import RetryTally, is_retryable
@@ -112,15 +113,23 @@ class OpenAILLMClient:
                 reraise=True,
             ):
                 with attempt:
-                    tally.start_attempt(attempt.retry_state.attempt_number)
-                    completion = await self._call(
-                        payload,
-                        temperature=temperature,
-                        max_output_tokens=max_output_tokens,
-                        json_mode=json_mode,
-                    )
+                    number = attempt.retry_state.attempt_number
+                    tally.start_attempt(number)
+                    # One span per attempt, so a retried call shows each try,
+                    # its failure class and the backoff gap between them. The
+                    # httpx span of the request itself nests inside.
+                    with span("llm.attempt", {"retry.attempt": number}):
+                        completion = await self._call(
+                            payload,
+                            temperature=temperature,
+                            max_output_tokens=max_output_tokens,
+                            json_mode=json_mode,
+                        )
         except Exception as exc:
             raise tally.failed(exc, self._normalise(exc)) from exc
+        finally:
+            # After `failed`, which counts the final attempt's 429.
+            tally.report("llm")
 
         latency_ms = int((time.perf_counter() - started) * 1000)
         choice = completion.choices[0]

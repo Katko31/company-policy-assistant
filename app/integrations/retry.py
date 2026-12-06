@@ -27,6 +27,7 @@ from openai import (
 from tenacity import RetryCallState
 
 from app.core.exceptions import LLMError
+from app.core.metrics import record_provider_call
 
 # Server-side failures that are transient by definition.
 _RETRYABLE_STATUS_CODES = frozenset({408, 409, 429, 500, 502, 503, 504})
@@ -101,6 +102,14 @@ class RetryTally:
         """Tenacity hook: called after each attempt that will be retried."""
         if state.outcome is not None and isinstance(state.outcome.exception(), RateLimitError):
             self.rate_limited += 1
+
+    def report(self, client: str) -> None:
+        """Export the totals as metrics; call once per call, success or failure.
+
+        Args:
+            client: `llm` or `embeddings`, the metric's only label.
+        """
+        record_provider_call(client=client, retries=self.retries, rate_limited=self.rate_limited)
 
     def failed(self, raw: BaseException, normalised: LLMError) -> LLMError:
         """Count the final attempt and attach the totals to the domain error."""

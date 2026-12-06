@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: policy-assistant
+    folder: Policy Assistant
+    type: file
+    # Edits made in the UI are discarded on restart: the JSON in the
+    # repository is the dashboard. Export and commit to keep a change.
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

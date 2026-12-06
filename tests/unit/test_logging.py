@@ -100,3 +100,31 @@ def test_extra_fields_reach_the_json_output() -> None:
     assert payload["document_id"] == "abc"
     assert payload["chunk_count"] == 12
     assert payload["message"] == "ingested"
+
+
+def _format(formatter: logging.Formatter) -> str:
+    record = logging.LogRecord("test", logging.INFO, __file__, 1, "hello", None, None)
+    return formatter.format(record)
+
+
+def test_log_lines_carry_the_current_trace() -> None:
+    """A log line must lead to its trace: same ids, in the format Tempo uses."""
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+
+    tracer = TracerProvider().get_tracer(__name__)
+    with tracer.start_as_current_span("request") as span:
+        payload = json.loads(_format(JSONFormatter()))
+        context = span.get_span_context()
+
+    assert payload["trace_id"] == trace.format_trace_id(context.trace_id)
+    assert payload["span_id"] == trace.format_span_id(context.span_id)
+    assert len(payload["trace_id"]) == 32
+
+
+def test_no_trace_ids_outside_a_span() -> None:
+    """All-zero ids would point at a trace that does not exist."""
+    payload = json.loads(_format(JSONFormatter()))
+
+    assert "trace_id" not in payload
+    assert "span_id" not in payload

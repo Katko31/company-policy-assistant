@@ -231,11 +231,19 @@ class Settings(BaseSettings):
     events_data_path: str = "data/events"
 
     # --- Observability ---
-    otlp_endpoint: str = "http://localhost:4317"
+    # Off by default: tests and a bare checkout export nothing. When on, every
+    # process sends traces and metrics over OTLP/gRPC to the Collector.
     otel_enabled: bool = False
+    otlp_endpoint: str = "http://localhost:4317"
     otel_service_name: str = "policy-assistant-api"
+    # Bounds one export attempt, and the flush on shutdown. Exports run on
+    # background threads, so this never adds to a request's latency; it only
+    # decides how long an unreachable Collector holds an export thread.
+    otel_export_timeout_seconds: float = Field(5.0, gt=0)
+    # How often metrics are pushed to the Collector.
+    otel_metric_export_interval_seconds: float = Field(15.0, gt=0)
 
-    # --- LangSmith (optional) ---
+    # --- LangSmith: not wired to anything; skipped on purpose (CLAUDE.md, Decisions) ---
     langsmith_tracing: bool = False
     langsmith_api_key: SecretStr = SecretStr("")
     langsmith_project: str = "company-policy-assistant"

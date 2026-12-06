@@ -2,7 +2,13 @@
 #
 # PostgreSQL, Redis and LocalStack (Kinesis) start by default; the API, the
 # Celery worker, the events consumer and the one-shot migration run under the
-# `full` profile. The observability stack joins in a later step.
+# `full` profile. The OpenTelemetry Collector, Tempo, Prometheus and Grafana
+# run under the `observability` profile (`make up-obs`).
+#
+# Telemetry is never a dependency: no application service waits for the
+# Collector, and the exporters drop data when it is down. Containers export
+# only with OTEL_ENABLED=true, which `make up-all` sets. Observability ports
+# are bound to 127.0.0.1 -- Grafana has no login here.
 #
 # The application itself is normally run on the host with `make dev` for fast
 # reloads; the `app` service exists so the whole stack can also be started with
@@ -99,6 +105,12 @@ services:
       - path: .env
         required: false
     environment:
+      # Telemetry follows OTEL_ENABLED (shell, then .env; off by default), so
+      # the `full` profile alone exports nothing to a Collector that is not
+      # there. `make up-all` starts both profiles with OTEL_ENABLED=true. The
+      # address is the Collector's service name, not .env's host address.
+      OTEL_ENABLED: ${OTEL_ENABLED:-false}
+      OTLP_ENDPOINT: ${CONTAINER_OTLP_ENDPOINT:-http://otel-collector:4317}
       KINESIS_ENDPOINT_URL: http://localstack:4566
       # Kept on the same volume as the Parquet files: a checkpoint that
       # survived while the files it vouches for were gone would skip events.
@@ -138,6 +150,8 @@ services:
       POSTGRES_PORT: 5432
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      OTEL_ENABLED: ${OTEL_ENABLED:-false}
+      OTLP_ENDPOINT: ${CONTAINER_OTLP_ENDPOINT:-http://otel-collector:4317}
     volumes:
       # The API writes the uploaded file here and the worker reads it. Sending
       # file contents through the broker instead would abuse Redis as a data
@@ -179,6 +193,8 @@ services:
       POSTGRES_PORT: 5432
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      OTEL_ENABLED: ${OTEL_ENABLED:-false}
+      OTLP_ENDPOINT: ${CONTAINER_OTLP_ENDPOINT:-http://otel-collector:4317}
     volumes:
       - uploads:/app/data/uploads
     depends_on:
@@ -232,6 +248,8 @@ services:
       REDIS_PORT: 6379
       KINESIS_ENDPOINT_URL: http://localstack:4566
       EVENTS_DATA_PATH: /app/data/events
+      OTEL_ENABLED: ${OTEL_ENABLED:-false}
+      OTLP_ENDPOINT: ${CONTAINER_OTLP_ENDPOINT:-http://otel-collector:4317}
     ports:
       - "8000:8000"
     volumes:
@@ -253,7 +271,100 @@ services:
       # the API runs on the host. Use `make up-all` to include it.
       - full
 
+  # --- Observability (profile: observability) -----------------------------
+
+  otel-collector:
+    # contrib, not core: the Prometheus exporter is only in contrib.
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    container_name: policy-otel-collector
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./observability/otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+    ports:
+      # The host-run processes (`make dev`, `make worker`, ...) export here;
+      # OTLP_ENDPOINT defaults to http://localhost:4317.
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+      # Health check extension, polled by `make up-obs`. The image has no shell,
+      # so Compose cannot run a healthcheck inside it.
+      - "127.0.0.1:13133:13133"
+    depends_on:
+      - tempo
+    restart: unless-stopped
+    profiles:
+      - observability
+
+  tempo:
+    image: grafana/tempo:2.10.10
+    container_name: policy-tempo
+    command: ["-config.file=/etc/tempo.yaml"]
+    # The image runs as uid 10001; a fresh named volume is owned by root, so
+    # Tempo could not write its WAL.
+    user: "0"
+    volumes:
+      - ./observability/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo_data:/var/tempo
+    ports:
+      - "127.0.0.1:3200:3200"
+    restart: unless-stopped
+    profiles:
+      - observability
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    container_name: policy-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      # Keeps the exemplars (trace ids) the Collector exposes, so a point on a
+      # latency graph opens its trace.
+      - --enable-feature=exemplar-storage
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    profiles:
+      - observability
+
+  grafana:
+    image: grafana/grafana:13.0.14
+    container_name: policy-grafana
+    environment:
+      # Anonymous access with no login form: a local learning stack bound to
+      # 127.0.0.1, so there is no password to keep in .env or to leave at its
+      # default. Editor rather than Viewer, because Explore -- where traces are
+      # searched -- needs it.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Editor
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/policy-assistant.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+      - tempo
+    restart: unless-stopped
+    profiles:
+      - observability
+
 volumes:
   postgres_data:
   uploads:
   events:
+  tempo_data:
+  prometheus_data:

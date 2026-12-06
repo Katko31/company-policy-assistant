@@ -21,17 +21,30 @@ EVENT_PUBLISHER=kinesis would otherwise feed every test request into the
 analytics dataset -- the same reason tests never call the real LLM provider.
 The variable is forced here, before any Settings object is built; the
 LocalStack tests construct their own publisher against a throwaway stream.
+
+Telemetry is forced off for the same reason: OTEL_ENABLED=true in .env would
+install process-wide exporters on the first app the tests build, ship test
+traffic to the Collector, and leave httpx and SQLAlchemy patched for every
+test after it. Telemetry tests install in-memory providers of their own.
 """
 
 import os
 import socket
+from typing import Any
 from urllib.parse import urlparse
 
 import pytest
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from app.core import metrics, tracing
 from app.core.config import Settings
 
 os.environ["EVENT_PUBLISHER"] = "none"
+os.environ["OTEL_ENABLED"] = "false"
 
 _DB_PROBE_TIMEOUT_SECONDS = 1.0
 _LOCALSTACK_DEFAULT_URL = "http://localhost:4566"
@@ -134,3 +147,67 @@ def skip_or_fail_without_localstack(config: pytest.Config, reason: str) -> None:
     if config.getoption("--require-localstack"):
         pytest.fail(f"{reason} (--require-localstack was given, so skipping is not allowed)")
     pytest.skip(reason)
+
+
+@pytest.fixture
+def spans(monkeypatch: pytest.MonkeyPatch) -> InMemorySpanExporter:
+    """Capture the spans opened through `app.core.tracing`, in memory.
+
+    The global tracer provider can be set once per process, so it is never
+    touched: the module's tracer is swapped for one from a private provider.
+    Auto-instrumented spans (httpx, SQLAlchemy) do not appear here.
+    """
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(tracing, "_tracer", provider.get_tracer("test"))
+    return exporter
+
+
+class RecordedMetrics:
+    """Reads what was recorded through `app.core.metrics`, by name and labels."""
+
+    def __init__(self, reader: InMemoryMetricReader, provider: MeterProvider) -> None:
+        self.reader = reader
+        self.provider = provider
+
+    def points(self, name: str) -> list[Any]:
+        data = self.reader.get_metrics_data()
+        if data is None:
+            return []
+        return [
+            point
+            for resource in data.resource_metrics
+            for scope in resource.scope_metrics
+            for metric in scope.metrics
+            if metric.name == name
+            for point in metric.data.data_points
+        ]
+
+    def value(self, name: str, **labels: str) -> float | None:
+        """A counter's value for exactly these labels; None if never recorded."""
+        for point in self.points(name):
+            if dict(point.attributes) == labels:
+                return float(point.value)
+        return None
+
+    def histogram(self, name: str, **labels: str) -> Any | None:
+        for point in self.points(name):
+            if dict(point.attributes) == labels:
+                return point
+        return None
+
+
+@pytest.fixture
+def recorded_metrics(monkeypatch: pytest.MonkeyPatch) -> RecordedMetrics:
+    """Capture metrics recorded through `app.core.metrics`, in memory.
+
+    Like `spans`: the global meter provider is never touched; the module's
+    instruments are rebuilt on a private provider.
+    """
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader])
+    monkeypatch.setattr(
+        metrics, "_instruments", metrics.Instruments.from_meter(provider.get_meter("test"))
+    )
+    return RecordedMetrics(reader, provider)

@@ -8,12 +8,15 @@ not share a process or an event loop with request handling.
 import asyncio
 import signal
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.logging import get_logger, setup_logging
+from app.core.metrics import observe_counters
+from app.core.telemetry import setup_telemetry
 from app.integrations.streaming.kinesis_client import kinesis_client
 from consumer.checkpoint import CheckpointStore
 from consumer.kinesis_consumer import KinesisConsumer
@@ -25,7 +28,14 @@ logger = get_logger(__name__)
 async def main() -> int:
     settings = get_settings()
     setup_logging(settings)
+    telemetry = setup_telemetry(settings, "policy-assistant-consumer")
+    try:
+        return await _run(settings, telemetry_enabled=telemetry.enabled)
+    finally:
+        telemetry.shutdown(settings.otel_export_timeout_seconds)
 
+
+async def _run(settings: Settings, *, telemetry_enabled: bool) -> int:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     # SIGTERM is what Docker sends on `compose stop`; handling it lets the
@@ -44,6 +54,10 @@ async def main() -> int:
             flush_interval_seconds=settings.consumer_flush_interval_seconds,
             flush_max_events=settings.consumer_flush_max_events,
         )
+        if telemetry_enabled:
+            # Lag shows up as records_read pulling ahead of events_written,
+            # write_errors as files that could not be written.
+            observe_counters("events.consumer", lambda: asdict(consumer.stats))
         try:
             await consumer.run(stop)
         except (ClientError, BotoCoreError) as exc:

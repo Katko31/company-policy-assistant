@@ -15,6 +15,8 @@ from collections.abc import MutableMapping
 from datetime import UTC, datetime
 from typing import Any
 
+from opentelemetry import trace
+
 from app.core.config import Settings
 
 # Standard LogRecord attributes. Anything not listed here is treated as a
@@ -59,6 +61,7 @@ class JSONFormatter(logging.Formatter):
             "message": record.getMessage(),
         }
 
+        payload.update(_trace_fields())
         # Any extra={...} passed to the logger is emitted as-is.
         payload.update(_extra_fields(record))
 
@@ -66,6 +69,23 @@ class JSONFormatter(logging.Formatter):
             payload["exception"] = self.formatException(record.exc_info)
 
         return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+def _trace_fields() -> dict[str, str]:
+    """The current trace and span ids, so a log line leads to its trace.
+
+    Empty unless a span is recording: with telemetry off the current span is
+    the API's invalid placeholder, and printing its all-zero ids would only
+    suggest a trace that does not exist. Formatting runs on the logging thread
+    that emitted the record, so the current span is the caller's.
+    """
+    context = trace.get_current_span().get_span_context()
+    if not context.is_valid:
+        return {}
+    return {
+        "trace_id": trace.format_trace_id(context.trace_id),
+        "span_id": trace.format_span_id(context.span_id),
+    }
 
 
 def _extra_fields(record: logging.LogRecord) -> dict[str, Any]:
@@ -91,7 +111,7 @@ class ConsoleFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         base = super().format(record)
-        fields = _extra_fields(record)
+        fields = {**_trace_fields(), **_extra_fields(record)}
         if not fields:
             return base
         rendered = " ".join(f"{key}={value}" for key, value in fields.items())

@@ -18,13 +18,14 @@ from fastapi.testclient import TestClient
 
 from app.api.dependencies import get_embedding_client
 from app.core.config import Settings
+from app.core.exceptions import IngestionError
 from app.db.models import DocumentStatus
 from app.db.session import check_database, create_engine, create_session_factory
 from app.integrations.embeddings.fake import FakeEmbeddingClient
 from app.integrations.vector_store.pgvector_store import PgVectorStore
 from app.main import create_app
 from app.worker import _ingest
-from tests.conftest import skip_or_fail_without_database
+from tests.conftest import RecordedMetrics, skip_or_fail_without_database
 from tests.integration.conftest import BrokenQueue, RecordingQueue
 
 pytestmark = pytest.mark.integration
@@ -307,3 +308,27 @@ async def test_failed_enqueue_leaves_nothing_behind(client: TestClient) -> None:
     assert not any(doc["filename"] == "doomed.txt" for doc in listing["documents"])
 
     assert _staged_files() == []
+
+
+async def test_ingestion_outcomes_are_counted(
+    client: TestClient, recorded_metrics: RecordedMetrics, tmp_path: Path
+) -> None:
+    """Each task run is counted once, by how it ended."""
+    _upload(client, "travel_policy.txt", TRAVEL_POLICY, "text/plain")
+    await _run_queued_task(client)
+
+    assert recorded_metrics.value("ingestion.tasks", outcome="ready") == 1
+    chunks = recorded_metrics.histogram("ingestion.chunks")
+    assert chunks.count == 1
+    assert chunks.sum > 0
+
+    # A document deleted before its task ran: nothing to do, but not silent.
+    staged = tmp_path / "orphan.upload"
+    staged.write_bytes(b"Some policy text.")
+    await _ingest(uuid.uuid4(), staged, _test_embedder())
+    assert recorded_metrics.value("ingestion.tasks", outcome="missing") == 1
+
+    # The staged file is gone: a permanent failure.
+    with pytest.raises(IngestionError):
+        await _ingest(uuid.uuid4(), tmp_path / "absent.upload", _test_embedder())
+    assert recorded_metrics.value("ingestion.tasks", outcome="failed") == 1

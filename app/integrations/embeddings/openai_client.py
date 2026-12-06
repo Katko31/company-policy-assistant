@@ -40,6 +40,7 @@ from app.core.exceptions import (
     LLMTimeoutError,
 )
 from app.core.logging import get_logger
+from app.core.tracing import span
 from app.integrations.embeddings.base import QueryEmbedding
 from app.integrations.openai_common import build_client
 from app.integrations.retry import RetryTally, is_retryable
@@ -130,10 +131,17 @@ class OpenAIEmbeddingClient:
                 reraise=True,
             ):
                 with attempt:
-                    tally.start_attempt(attempt.retry_state.attempt_number)
-                    vectors = await self._embed_once(texts)
+                    number = attempt.retry_state.attempt_number
+                    tally.start_attempt(number)
+                    with span(
+                        "embedding.attempt",
+                        {"retry.attempt": number, "embedding.batch_size": len(texts)},
+                    ):
+                        vectors = await self._embed_once(texts)
         except Exception as exc:
             raise tally.failed(exc, self._normalise(exc)) from exc
+        finally:
+            tally.report("embeddings")
 
         return vectors, tally
 

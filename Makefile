@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 .PHONY: help install hooks dev worker worker-status beat sweep consumer seed lint lint-imports format typecheck test test-integration check check-all check-provider env require-env \
-        up up-all down logs psql migrate migrate-down migration reset-db
+        up up-all up-obs down logs psql dashboard migrate migrate-down migration reset-db
 
 help:  ## Show available commands
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -40,11 +40,30 @@ up: require-env  ## Start infrastructure (PostgreSQL, Redis, LocalStack); the AP
 	done
 	@echo "Infrastructure is ready."
 
-up-all: require-env  ## Start everything in containers: migrations run before the API
-	docker compose --profile full up -d --build
+up-all: require-env  ## Start everything in containers, with the observability stack
+	OTEL_ENABLED=true docker compose --profile full --profile observability up -d --build
 
-down:  ## Stop all containers (data volume is kept)
-	docker compose down
+# The Collector image has no shell, so readiness is checked from the host over
+# HTTP rather than with Compose healthchecks. Bounded, so a broken config fails
+# the target instead of hanging it.
+OBS_READY_URLS := http://127.0.0.1:13133/ http://127.0.0.1:3200/ready \
+                  http://127.0.0.1:9090/-/ready http://127.0.0.1:3000/api/health
+
+up-obs: require-env  ## Start the Collector, Tempo, Prometheus and Grafana (http://localhost:3000)
+	docker compose --profile observability up -d
+	@for url in $(OBS_READY_URLS); do \
+		echo "Waiting for $$url ..."; \
+		for i in $$(seq 1 90); do \
+			curl -fsS -o /dev/null "$$url" 2>/dev/null && break; \
+			[ $$i -eq 90 ] && { echo "Not ready: $$url (see docker compose logs)"; exit 1; }; \
+			sleep 1; \
+		done; \
+	done
+	@echo "Observability is ready: Grafana http://localhost:3000, Prometheus http://localhost:9090"
+	@echo "Run the processes with OTEL_ENABLED=true to send telemetry."
+
+down:  ## Stop all containers, every profile (data volumes are kept)
+	docker compose --profile full --profile observability down
 
 logs:  ## Follow container logs
 	docker compose logs -f
@@ -91,6 +110,9 @@ consumer:  ## Run the events consumer: Kinesis -> date-partitioned Parquet in EV
 
 seed:  ## Upload sample_data/ through the API and wait until searchable (needs dev + worker)
 	uv run python -m scripts.seed
+
+dashboard:  ## Regenerate the Grafana dashboard JSON from scripts/build_dashboard.py
+	uv run python -m scripts.build_dashboard
 
 check-provider:  ## Verify the LLM provider with one real embedding and chat call (billed, under a cent; never prints the key)
 	uv run python -m scripts.check_provider

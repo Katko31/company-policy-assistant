@@ -1,0 +1,53 @@
+# OpenTelemetry Collector: the one place every process sends telemetry to.
+#
+# Traces go on to Tempo; metrics are exposed for Prometheus to scrape. The
+# application only knows the Collector's address, so swapping Tempo or
+# Prometheus for something else is a change here, not in the code.
+
+receivers:
+  otlp:
+    protocols:
+      # The application's exporters speak gRPC (OTLP_ENDPOINT, port 4317).
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # First in every pipeline: under memory pressure the Collector refuses data
+  # (the exporters drop it and log) instead of being killed mid-batch.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
+  batch: {}
+
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    # OpenMetrics carries exemplars: the trace id of a request recorded in a
+    # histogram bucket, which is what links a latency spike to its trace.
+    enable_open_metrics: true
+    # A series that stops being reported disappears instead of repeating its
+    # last value for ever. Longer than the application's export interval.
+    metric_expiration: 5m
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp/tempo]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [prometheus]

@@ -15,4 +15,7 @@
 - Known gaps, accepted: shards are listed once at start (reshard picked up on
   restart); one consumer process per stream; dedup reads the whole day's
   `event_id` column, which grows with volume.
-- `ConsumerStats` exists but is exported only in step 8.
+- `ConsumerStats` is exported as `events.consumer.*` observable counters
+  (read at each collection, never counted twice). Lag is `records_read` pulling
+  ahead of `events_written`. Telemetry is set up in `__main__.py`, shut down
+  (flushed, bounded) on exit.

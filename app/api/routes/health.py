@@ -15,10 +15,12 @@ cannot fix anyway.
 import asyncio
 
 from fastapi import APIRouter, Response, status
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.api.dependencies import DbEngineDep, EventPublisherDep, SettingsDep
 from app.core.config import EventPublisherKind
 from app.core.logging import get_logger
+from app.core.tracing import untraced
 from app.db.session import check_database
 from app.schemas.health import ComponentStatus, HealthResponse
 
@@ -46,15 +48,12 @@ async def health(
     response: Response,
 ) -> HealthResponse:
     """Report the state of the application and its dependencies."""
-    try:
-        async with asyncio.timeout(_DB_CHECK_TIMEOUT_SECONDS):
-            db_healthy = await check_database(engine)
-    except TimeoutError:
-        logger.warning("Database health check timed out")
-        db_healthy = False
+    # The route is excluded from tracing; this keeps its probes out as well.
+    with untraced():
+        db_healthy = await _check_database(engine)
+        stream_status = await _check_event_stream(settings.event_publisher, publisher)
 
     db_status = ComponentStatus.OK if db_healthy else ComponentStatus.UNAVAILABLE
-    stream_status = await _check_event_stream(settings.event_publisher, publisher)
 
     if not db_healthy:
         overall = ComponentStatus.UNAVAILABLE
@@ -70,6 +69,15 @@ async def health(
         environment=settings.environment.value,
         components={"database": db_status, "event_stream": stream_status},
     )
+
+
+async def _check_database(engine: AsyncEngine) -> bool:
+    try:
+        async with asyncio.timeout(_DB_CHECK_TIMEOUT_SECONDS):
+            return await check_database(engine)
+    except TimeoutError:
+        logger.warning("Database health check timed out")
+        return False
 
 
 async def _check_event_stream(

@@ -12,12 +12,8 @@ or rolls back around the request, so routes never manage transactions by hand.
 from collections.abc import AsyncIterator
 from typing import Any
 
-from sqlalchemy.ext.asyncio import (
-    AsyncEngine,
-    AsyncSession,
-    async_sessionmaker,
-    create_async_engine,
-)
+import sqlalchemy.ext.asyncio as sa_asyncio
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.logging import get_logger
@@ -70,7 +66,11 @@ def create_engine(settings: Settings) -> AsyncEngine:
     `pool_timeout` bounds the wait for a free connection, so a saturated pool
     fails fast instead of queueing requests indefinitely.
     """
-    return create_async_engine(
+    # Looked up through the module at call time, not imported by name: telemetry
+    # patches `sqlalchemy.ext.asyncio.create_async_engine` after this module is
+    # loaded, and a name bound at import would keep the untraced original
+    # (app/core/telemetry.py).
+    return sa_asyncio.create_async_engine(
         settings.database_url,
         pool_pre_ping=True,
         pool_size=settings.db_pool_size,

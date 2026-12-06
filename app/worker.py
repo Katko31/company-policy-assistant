@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from celery import Celery
+from celery.signals import beat_init, worker_process_init, worker_process_shutdown
 from celery.signals import setup_logging as celery_setup_logging
 from sqlalchemy.exc import OperationalError
 
@@ -35,6 +36,9 @@ from app.core.exceptions import (
     LLMTimeoutError,
 )
 from app.core.logging import get_logger, setup_logging
+from app.core.metrics import prime_worker_series, record_ingestion, record_sweep
+from app.core.telemetry import TelemetryHandle, setup_telemetry
+from app.core.tracing import span
 from app.db.models import DocumentStatus
 from app.db.session import create_engine, create_session_factory, dispose_engine
 from app.integrations.embeddings.base import EmbeddingClient
@@ -87,6 +91,39 @@ def _configure_logging(**_: object) -> None:
     formatted differently from everything else and stop being greppable.
     """
     setup_logging(get_settings())
+
+
+_telemetry: TelemetryHandle | None = None
+
+
+@worker_process_init.connect
+def _start_worker_telemetry(**_: object) -> None:
+    """Install telemetry in each pool process, after the fork.
+
+    Not in the parent: the export threads would not survive the fork, and every
+    child would hold providers that buffer spans forever and never send them.
+    The prefork pool (the default, and what Compose runs) fires this signal; the
+    solo and thread pools do not and run without telemetry.
+    """
+    global _telemetry
+    _telemetry = setup_telemetry(get_settings(), "policy-assistant-worker")
+    if _telemetry.enabled:
+        prime_worker_series()
+
+
+@worker_process_shutdown.connect
+def _stop_worker_telemetry(**_: object) -> None:
+    if _telemetry is not None:
+        _telemetry.shutdown(get_settings().otel_export_timeout_seconds)
+
+
+@beat_init.connect
+def _start_beat_telemetry(**_: object) -> None:
+    """Beat publishes the sweep, so the sweep's trace starts in Beat.
+
+    The handle's exit hook flushes on interpreter exit, which is how Beat stops.
+    """
+    setup_telemetry(get_settings(), "policy-assistant-beat")
 
 
 celery_app.conf.beat_schedule = {
@@ -175,28 +212,28 @@ async def _ingest(
     factory = create_session_factory(engine)
 
     try:
-        content = _read_upload(stored_path)
+        try:
+            content = _read_upload(stored_path)
+        except IngestionError:
+            record_ingestion("failed")
+            raise
 
         # Claim the document. A short transaction of its own, committed before
         # any slow work starts, so the status is visible to a polling client
         # while the document is being processed.
-        async with factory() as session:
-            repository = DocumentRepository(session)
-            document = await repository.get(document_id)
-            if document is None:
-                # The row was deleted between accepting the upload and running
-                # the task. Nothing to do, and nothing to report to.
-                logger.warning(
-                    "Document no longer exists; dropping the task",
-                    extra={"document_id": str(document_id)},
-                )
-                _discard_upload(stored_path)
-                return {"document_id": str(document_id), "status": "missing"}
-
-            filename = document.filename
-            declared_type = document.content_type
-            await repository.mark_processing(document)
-            await session.commit()
+        try:
+            with span("ingestion.claim"):
+                claimed = await _claim(factory, document_id)
+        except Exception as exc:
+            # Usually the database is away; counted so a run that never got
+            # as far as processing does not vanish from the outcome metric.
+            record_ingestion("retry" if _will_be_retried(exc, attempts_left) else "failed")
+            raise
+        if claimed is None:
+            record_ingestion("missing")
+            _discard_upload(stored_path)
+            return {"document_id": str(document_id), "status": "missing"}
+        filename, declared_type = claimed
 
         client = embedding_client or create_embedding_client(settings)
 
@@ -226,15 +263,18 @@ async def _ingest(
                         "detail": type(exc).__name__,
                     },
                 )
+                record_ingestion("retry")
                 raise
 
             # Final failure, recorded in a separate committed transaction --
             # the whole reason a FAILED status is meaningful now that a worker
             # owns it rather than the rolled-back request.
             await _record_failure(factory, document_id, exc)
+            record_ingestion("failed")
             raise
 
         _discard_upload(stored_path)
+        record_ingestion("ready", chunks=result.chunk_count)
 
         logger.info(
             "Document processed",
@@ -251,6 +291,29 @@ async def _ingest(
 
     finally:
         await dispose_engine(engine)
+
+
+async def _claim(factory: Any, document_id: uuid.UUID) -> tuple[str, str | None] | None:
+    """Mark the document PROCESSING; returns its name and declared type.
+
+    None means the row was deleted between accepting the upload and running
+    the task: nothing to do, and nothing to report to.
+    """
+    async with factory() as session:
+        repository = DocumentRepository(session)
+        document = await repository.get(document_id)
+        if document is None:
+            logger.warning(
+                "Document no longer exists; dropping the task",
+                extra={"document_id": str(document_id)},
+            )
+            return None
+
+        filename = document.filename
+        declared_type = document.content_type
+        await repository.mark_processing(document)
+        await session.commit()
+    return filename, declared_type
 
 
 def _will_be_retried(error: Exception, attempts_left: int) -> bool:
@@ -355,13 +418,26 @@ async def _sweep(task_queue: TaskQueue | None = None) -> dict[str, int]:
     factory = create_session_factory(engine)
 
     try:
-        async with factory() as session:
-            service = RecoveryService(
-                session=session,
-                task_queue=task_queue or CeleryTaskQueue(celery_app),
-                settings=settings,
+        with span("recovery.sweep") as current:
+            async with factory() as session:
+                service = RecoveryService(
+                    session=session,
+                    task_queue=task_queue or CeleryTaskQueue(celery_app),
+                    settings=settings,
+                )
+                result = await service.sweep()
+            record_sweep(
+                requeued=result.requeued,
+                abandoned=result.abandoned,
+                files_removed=result.files_removed,
             )
-            result = await service.sweep()
+            current.set_attributes(
+                {
+                    "recovery.requeued": result.requeued,
+                    "recovery.abandoned": result.abandoned,
+                    "recovery.files_removed": result.files_removed,
+                }
+            )
 
         return {
             "requeued": result.requeued,

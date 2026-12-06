@@ -12,8 +12,10 @@ from app.core.config import LLMProvider, Settings
 from app.core.exceptions import ConfigurationError
 from app.core.startup import (
     run_startup_checks,
+    safe_otlp_endpoint,
     verify_embedding_dimensions,
     verify_embedding_model_width,
+    verify_otlp_endpoint,
     verify_reaper_threshold,
 )
 from app.db.models import EMBEDDING_DIMENSIONS
@@ -162,3 +164,68 @@ class TestEmbeddingModelWidth:
 
         with pytest.raises(ConfigurationError, match="3072"):
             run_startup_checks(settings)
+
+
+class TestOtlpEndpoint:
+    """A bad endpoint fails every export on a background thread, silently."""
+
+    @staticmethod
+    def _settings(endpoint: str, enabled: bool = True) -> Settings:
+        return Settings(  # type: ignore[call-arg]
+            _env_file=None, otel_enabled=enabled, otlp_endpoint=endpoint
+        )
+
+    @pytest.mark.parametrize(
+        "endpoint", ["http://localhost:4317", "https://collector.internal:443"]
+    )
+    def test_usable_endpoints_pass(self, endpoint: str) -> None:
+        verify_otlp_endpoint(self._settings(endpoint))
+
+    @pytest.mark.parametrize(
+        "endpoint",
+        ["localhost:4317", "http://localhost", "grpc://localhost:4317", "http://:4317", ""],
+    )
+    def test_unusable_endpoints_are_rejected(self, endpoint: str) -> None:
+        with pytest.raises(ConfigurationError, match="not a usable gRPC address"):
+            verify_otlp_endpoint(self._settings(endpoint))
+
+    def test_http_receiver_port_is_rejected(self) -> None:
+        """4318 is OTLP/HTTP; the gRPC exporter cannot talk to it."""
+        with pytest.raises(ConfigurationError, match="OTLP/HTTP port"):
+            verify_otlp_endpoint(self._settings("http://localhost:4318"))
+
+    def test_ignored_when_telemetry_is_off(self) -> None:
+        verify_otlp_endpoint(self._settings("not a url", enabled=False))
+
+    @pytest.mark.parametrize("endpoint", ["http://[::1", "http://localhost:43x7"])
+    def test_malformed_address_is_a_configuration_error(self, endpoint: str) -> None:
+        """Not a bare ValueError from urllib, which skips the project's handling."""
+        with pytest.raises(ConfigurationError, match="not a usable gRPC address"):
+            verify_otlp_endpoint(self._settings(endpoint))
+
+    @pytest.mark.parametrize(
+        "endpoint",
+        ["http://user:s3cr3t-value@collector:4317", "http://s3cr3t-value@collector:4317"],
+    )
+    def test_credentials_are_refused_and_never_quoted(self, endpoint: str) -> None:
+        """The address is logged at startup; a password in it would be too."""
+        with pytest.raises(ConfigurationError, match="must not contain credentials") as raised:
+            verify_otlp_endpoint(self._settings(endpoint))
+        assert "s3cr3t-value" not in f"{raised.value} {raised.value.detail}"
+
+    def test_rejection_does_not_quote_the_value(self) -> None:
+        with pytest.raises(ConfigurationError) as raised:
+            verify_otlp_endpoint(self._settings("grpc://s3cr3t-value:4317"))
+        assert "s3cr3t-value" not in f"{raised.value} {raised.value.detail}"
+
+    @pytest.mark.parametrize(
+        ("endpoint", "shown"),
+        [
+            ("http://user:pass@collector:4317/x?token=t", "http://collector:4317"),
+            ("http://[::1]:4317", "http://[::1]:4317"),
+            ("http://[::1", "<invalid>"),
+            ("collector", "<invalid>"),
+        ],
+    )
+    def test_logged_form_keeps_only_scheme_host_and_port(self, endpoint: str, shown: str) -> None:
+        assert safe_otlp_endpoint(endpoint) == shown

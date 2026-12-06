@@ -37,7 +37,10 @@ import asyncio
 import random
 from typing import TYPE_CHECKING
 
+from opentelemetry.trace import Status, StatusCode, get_current_span
+
 from app.core.logging import get_logger
+from app.core.tracing import root_span, span
 from app.integrations.streaming.base import PublisherStats
 from app.schemas.events import BaseEvent
 
@@ -200,7 +203,16 @@ class KinesisEventPublisher:
                 break
 
     async def _send(self, batch: list[BaseEvent]) -> None:
-        """Send a batch, retrying only the records that were refused."""
+        """Send a batch, retrying only the records that were refused.
+
+        Traced as a trace of its own: the batch mixes events from many
+        requests and is sent long after they returned, so it belongs to none
+        of them.
+        """
+        with root_span("kinesis.put_records", {"messaging.batch.message_count": len(batch)}):
+            await self._send_with_retries(batch)
+
+    async def _send_with_retries(self, batch: list[BaseEvent]) -> None:
         pending = batch
         for attempt in range(1, self._max_attempts + 1):
             records: list[PutRecordsRequestEntryTypeDef] = [
@@ -208,24 +220,31 @@ class KinesisEventPublisher:
                 for event in pending
             ]
             error_code: str
-            try:
-                response = await self._client.put_records(
-                    StreamName=self._stream_name, Records=records
-                )
-            except Exception as exc:
-                failed = pending
-                error_code = type(exc).__name__
-            else:
-                # Results come back in request order, one per record.
-                failed = [
-                    event
-                    for event, result in zip(pending, response["Records"], strict=True)
-                    if "ErrorCode" in result
-                ]
-                self._stats.published += len(pending) - len(failed)
-                error_code = next(
-                    (r.get("ErrorCode", "") for r in response["Records"] if "ErrorCode" in r), ""
-                )
+            with span(
+                "kinesis.attempt", {"retry.attempt": attempt, "kinesis.records": len(records)}
+            ) as current:
+                try:
+                    response = await self._client.put_records(
+                        StreamName=self._stream_name, Records=records
+                    )
+                except Exception as exc:
+                    failed = pending
+                    error_code = type(exc).__name__
+                else:
+                    # Results come back in request order, one per record.
+                    failed = [
+                        event
+                        for event, result in zip(pending, response["Records"], strict=True)
+                        if "ErrorCode" in result
+                    ]
+                    self._stats.published += len(pending) - len(failed)
+                    error_code = next(
+                        (r.get("ErrorCode", "") for r in response["Records"] if "ErrorCode" in r),
+                        "",
+                    )
+                current.set_attribute("kinesis.records_failed", len(failed))
+                if failed:
+                    current.set_attribute("error.type", error_code)
 
             if not failed:
                 return
@@ -247,6 +266,9 @@ class KinesisEventPublisher:
                 await asyncio.sleep(random.uniform(0, self._backoff * 2**attempt))  # noqa: S311
 
         self._stats.dropped += len(pending)
+        trace_span = get_current_span()
+        trace_span.set_attribute("kinesis.records_dropped", len(pending))
+        trace_span.set_status(Status(StatusCode.ERROR, "events_dropped"))
         logger.error(
             "Events dropped after exhausting attempts",
             extra={"events_dropped": len(pending), "max_attempts": self._max_attempts},

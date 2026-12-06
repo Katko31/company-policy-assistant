@@ -17,9 +17,9 @@ specification: `description.odt`; the step list below is the plan.
 
 ## Where things stand
 
-Steps 1–7 done and verified against real infrastructure; **step 8 is next**.
-Step 7's audit fixes (`dc87582`) are verified by tests and `docker compose
-config`; the Compose `full` profile has not been run end to end since.
+Steps 1–8 done and verified against real infrastructure; **step 9 is next**.
+Step 8's audit findings are fixed but not yet re-audited. The Compose `full`
+and `observability` profiles were run end to end together (`make up-all`).
 Verification records and the incidents behind the rules: `docs/history.md`.
 
 - Integration tests wipe `documents`, `conversations` and staged uploads. Run
@@ -38,7 +38,7 @@ changing code in an area, make sure its file is loaded** (read it if not).
 | Ingestion, recovery sweep, chat events, analytics | `app/services/CLAUDE.md` |
 | OpenAI clients, retries, 429s, event producer | `app/integrations/CLAUDE.md` |
 | RAG, guardrails, prompts, retrieval threshold | `app/pipelines/CLAUDE.md` |
-| Settings, startup checks, logging | `app/core/CLAUDE.md` |
+| Settings, startup checks, logging, telemetry, metrics, Grafana | `app/core/CLAUDE.md` |
 | Kinesis consumer, Parquet | `consumer/CLAUDE.md` |
 | Skips, isolation, fixtures | `tests/CLAUDE.md` |
 
@@ -75,6 +75,17 @@ once, kept here so they are never out of view.
 - **Missing or unreadable data is never reported as zero.** An empty dataset
   is a valid answer; a reader on the wrong volume or a directory it cannot read
   is a 503 or a warning, never a quiet week. (`app/services`)
+- **Telemetry never fails or delays a request, and never carries text.** Span
+  attributes and metric labels hold ids, counts, model names and `error_code`
+  only; errors are recorded as their code, never as the exception message.
+  Library instrumentations do record text, so every span leaves through
+  `SanitizingSpanExporter`. Labels have bounded cardinality: no request or
+  document ids. (`app/core`)
+- **A counter that first appears at 1 hides its first increment** from
+  `increase()`: every series a process can produce is created at 0 when it
+  starts. (`app/core`)
+- **Chat metrics are recorded next to the event, from the same values**, so a
+  Grafana panel and `/analytics/summary` cannot disagree. (`app/core`)
 - **Tests never call the real provider or publish to the configured stream;
   a silent skip is a failure in disguise.** (`tests`)
 
@@ -86,6 +97,7 @@ once, kept here so they are never out of view.
 | Claude `PreToolUse` hook | Blocks `git commit` when `core.hooksPath` is unset. | `.claude/settings.json` |
 | Claude `PostToolUse` hook | Runs `ruff format` and `ruff check --fix` on edited `.py` files. | `.claude/settings.json` |
 | import-linter | Layer rules as three `forbidden` contracts. | `pyproject.toml` |
+| ruff `TID251` | Bans `opentelemetry.sdk`, `.exporter` and `.instrumentation` outside `app/core/telemetry.py` (import-linter cannot forbid submodules of an external package). | `pyproject.toml` |
 
 - **The hook delegates to `make`, never copies it** (a copy drifted within a
   day). Docs-only commits skip the database on purpose.
@@ -113,6 +125,11 @@ make sweep          # run one recovery sweep now
 make consumer       # Kinesis -> date-partitioned Parquet in data/events
 make seed           # upload sample_data/ through the API, skipping loaded names
 
+make up-obs         # Collector, Tempo, Prometheus, Grafana (http://localhost:3000)
+make up-all         # everything in containers, observability included
+make down           # stop all containers, every profile (volumes kept)
+make dashboard      # regenerate the Grafana dashboard JSON from code
+
 make check          # lint + typecheck + boundaries + tests
 make check-all      # the same, but integration tests must run, not skip
 make check-provider # verify the configured LLM provider (never prints the key)
@@ -123,7 +140,9 @@ make reset-db       # drop the volume and rebuild the schema
 Running locally takes **four processes**: `make dev`, `make worker`,
 `make beat`, `make consumer`. Without the worker uploads are never processed;
 without beat nothing recovers stranded work; without the consumer events wait in
-the stream (24 h retention).
+the stream (24 h retention). To see them in Grafana, run `make up-obs` and start
+the processes with `OTEL_ENABLED=true`. `make up-all` runs the same in
+containers and takes port 8000, so stop it before `make dev`.
 
 ## Security rules
 
@@ -152,12 +171,8 @@ Each step is a separate session and leaves the app working and verifiable.
 - [x] 5 — Asynchronous ingestion (Celery + Redis, recovery sweep)
 - [x] 6 — Kinesis events (producer, LocalStack, consumer, Parquet)
 - [x] 7 — Polars analytics (`GET /api/v1/analytics/summary`)
-- [ ] **8 — Observability (next).** OpenTelemetry SDK and auto-instrumentation, manual
-  spans, Prometheus metrics (incl. `PublisherStats`, `ConsumerStats`, and
-  `conversation_storage_failures` — history writes can fail while chat keeps
-  answering and `success_rate` stays high), Collector, Tempo, provisioned
-  Grafana dashboard, optional LangSmith.
-- [ ] **9 — Integration tests and documentation.** End-to-end ingestion,
+- [x] 8 — Observability (OpenTelemetry, Collector, Tempo, Prometheus, Grafana)
+- [ ] **9 — Integration tests and documentation (next).** End-to-end ingestion,
   pgvector retrieval, full chat with a mocked LLM, LocalStack publishing,
   analytics endpoint, final README.
 
@@ -169,6 +184,8 @@ Each step is a separate session and leaves the app working and verifiable.
 | Embedding size | 1536 for every provider, so the schema survives a switch. |
 | Secrets | `.env` + `.gitignore` + deny rules + `SecretStr`. SOPS/age only for a shared repository. |
 | Async ingestion | Celery + Redis. The specification banned them; its author revised that. |
+| Metrics | Through OpenTelemetry: every process pushes OTLP to the Collector, which forwards traces to Tempo and exposes metrics for Prometheus. No `prometheus-client`, no `/metrics` route. |
+| LangSmith | Skipped: it would send full prompts and answers to a third party, against the telemetry rule. The `LANGSMITH_*` settings are unused. |
 | `DocumentStatus` | All four values are live, each with the code that writes it. Never keep unreachable states. |
 | Git | `main`; remote `origin` = private `git@github.com:Katko31/company-policy-assistant.git` over SSH (`gh` not installed). Commit and push only when asked — a commit is not a push. |
 

@@ -18,10 +18,10 @@ specification: `description.odt`; the step list below is the plan.
 ## Where things stand
 
 Steps 1–7 done and verified against real infrastructure; **step 8 is next**.
+Step 7's audit fixes (`dc87582`) are verified by tests and `docker compose
+config`; the Compose `full` profile has not been run end to end since.
 Verification records and the incidents behind the rules: `docs/history.md`.
 
-- Your `.env` predates `EVENT_PUBLISHER`, so it defaults to `none` (events
-  discarded). Add `EVENT_PUBLISHER=kinesis` to enable them.
 - Integration tests wipe `documents`, `conversations` and staged uploads. Run
   `make seed` (with `make dev` and `make worker` up) before trying a question.
 - A 403 from OpenAI means no access to the model; a 401 means the key.
@@ -35,7 +35,7 @@ changing code in an area, make sure its file is loaded** (read it if not).
 | Area | File |
 |---|---|
 | Schema, sessions, transactions | `app/db/CLAUDE.md` |
-| Ingestion, recovery sweep, chat events | `app/services/CLAUDE.md` |
+| Ingestion, recovery sweep, chat events, analytics | `app/services/CLAUDE.md` |
 | OpenAI clients, retries, 429s, event producer | `app/integrations/CLAUDE.md` |
 | RAG, guardrails, prompts, retrieval threshold | `app/pipelines/CLAUDE.md` |
 | Settings, startup checks, logging | `app/core/CLAUDE.md` |
@@ -72,6 +72,9 @@ once, kept here so they are never out of view.
   `status_changed_at`.** (`app/services`)
 - **The prompt instructs, guardrails enforce; the model never decides what is
   allowed; empty retrieval never reaches the model.** (`app/pipelines`)
+- **Missing or unreadable data is never reported as zero.** An empty dataset
+  is a valid answer; a reader on the wrong volume or a directory it cannot read
+  is a 503 or a warning, never a quiet week. (`app/services`)
 - **Tests never call the real provider or publish to the configured stream;
   a silent skip is a failure in disguise.** (`tests`)
 

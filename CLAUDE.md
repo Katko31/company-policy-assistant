@@ -150,8 +150,10 @@ Each step is a separate session and leaves the app working and verifiable.
 - [x] 6 — Kinesis events (producer, LocalStack, consumer, Parquet)
 - [x] 7 — Polars analytics (`GET /api/v1/analytics/summary`)
 - [ ] **8 — Observability (next).** OpenTelemetry SDK and auto-instrumentation, manual
-  spans, Prometheus metrics (incl. `PublisherStats`, `ConsumerStats`),
-  Collector, Tempo, provisioned Grafana dashboard, optional LangSmith.
+  spans, Prometheus metrics (incl. `PublisherStats`, `ConsumerStats`, and
+  `conversation_storage_failures` — history writes can fail while chat keeps
+  answering and `success_rate` stays high), Collector, Tempo, provisioned
+  Grafana dashboard, optional LangSmith.
 - [ ] **9 — Integration tests and documentation.** End-to-end ingestion,
   pgvector retrieval, full chat with a mocked LLM, LocalStack publishing,
   analytics endpoint, final README.

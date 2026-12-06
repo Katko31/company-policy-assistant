@@ -71,15 +71,16 @@ class RagService:
             )
             raise
 
-        await self._record_exchange(question, result)
-        self._publish_success(result)
+        stored = await self._record_exchange(question, result)
+        self._publish_success(
+            result, latency_ms=int((time.perf_counter() - started) * 1000), stored=stored
+        )
         return result
 
-    async def _record_exchange(self, question: str, result: RagResult) -> None:
+    async def _record_exchange(self, question: str, result: RagResult) -> bool:
         try:
-            conversation = await self._conversations.get_or_create(result.conversation_id)
-            await self._conversations.add_exchange(
-                conversation,
+            await self._conversations.store_exchange(
+                result.conversation_id,
                 question=question,
                 answer=result.answer,
                 metadata={
@@ -101,17 +102,20 @@ class RagService:
                 extra={"request_id": str(result.request_id)},
                 exc_info=exc,
             )
+            return False
+        return True
 
-    def _publish_success(self, result: RagResult) -> None:
+    def _publish_success(self, result: RagResult, *, latency_ms: int, stored: bool) -> None:
         self._publish(
             lambda: RagRequestEvent(
                 event_type=EventType.COMPLETED,
                 status=RequestStatus.SUCCESS,
+                error_code=None if stored else "conversation_storage_error",
                 request_id=result.request_id,
                 conversation_id=result.conversation_id,
                 provider=self._provider,
                 model=result.model,
-                latency_ms=result.latency_ms,
+                latency_ms=latency_ms,
                 llm_latency_ms=result.llm_latency_ms,
                 input_tokens=result.input_tokens,
                 output_tokens=result.output_tokens,

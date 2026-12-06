@@ -81,9 +81,13 @@ class ParquetEventWriter:
 
 
 def _existing_ids(partition: Path) -> set[str]:
-    if not any(partition.glob("*.parquet")):
+    try:
+        files = [path for path in partition.iterdir() if path.suffix == ".parquet"]
+    except FileNotFoundError:
         return set()
-    ids = pl.scan_parquet(partition / "*.parquet").select("event_id").collect()
+    if not files:
+        return set()
+    ids = pl.scan_parquet(files, glob=False).select("event_id").collect()
     return set(ids.get_column("event_id").to_list())
 
 

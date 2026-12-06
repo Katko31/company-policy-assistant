@@ -14,7 +14,7 @@ dependencies = [
     "asyncpg>=0.30",
     "alembic>=1.14",
     "pgvector>=0.3.6",
-    "polars>=1.17",
+    "polars>=1.43",
     "pypdf>=5.1",
     # Required by FastAPI to parse multipart file uploads.
     "python-multipart>=0.0.20",
@@ -38,6 +38,7 @@ dev = [
     # Enforces the architectural boundaries described in CLAUDE.md.
     "import-linter>=2.1",
     "types-aiobotocore[kinesis]>=2.25,<2.26",
+    "pyyaml>=6.0",
 ]
 
 [tool.ruff]

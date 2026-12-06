@@ -1,15 +1,20 @@
 """Every chat request produces exactly one analytics event, and none can fail it."""
 
 import uuid
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy import event as sa_event
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import GuardrailViolation, LLMRateLimitError
 from app.integrations.embeddings.base import QueryEmbedding
 from app.integrations.llm.base import LLMResponse, PromptMessage
 from app.integrations.llm.fake import FakeLLMClient
 from app.pipelines.rag_pipeline import RagPipeline
+from app.repositories.conversation_repository import ConversationRepository
 from app.schemas.events import EventType, RagRequestEvent, RequestStatus
 from app.services.rag_service import RagService
 from tests.fixtures.events import ExplodingPublisher, RecordingPublisher
@@ -20,14 +25,8 @@ QUESTION = "What is the hotel limit in Paris?"
 
 
 class _StubConversations:
-    def __init__(self) -> None:
-        self.exchanges = 0
-
-    async def get_or_create(self, conversation_id: uuid.UUID) -> object:
-        return object()
-
-    async def add_exchange(self, conversation: object, **kwargs: Any) -> None:
-        self.exchanges += 1
+    async def store_exchange(self, conversation_id: uuid.UUID, **kwargs: Any) -> None:
+        pass
 
 
 class _ThrottledLLM:
@@ -215,3 +214,46 @@ async def test_failed_embedding_reports_its_429s() -> None:
     event = _only_event(publisher)
     assert event.error_code == "llm_rate_limit"
     assert (event.retry_count, event.rate_limit_count) == (3, 4)
+
+
+@pytest.mark.parametrize("fail_commit", [False, True])
+async def test_history_transaction_finishes_before_event(
+    fail_commit: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    publisher = RecordingPublisher()
+    now = 100.0
+    outcomes: list[str] = []
+    monkeypatch.setattr("app.services.rag_service.time", SimpleNamespace(perf_counter=lambda: now))
+    async with AsyncSession() as session:
+        conversations = ConversationRepository(session)
+        monkeypatch.setattr(conversations, "get_or_create", AsyncMock())
+        monkeypatch.setattr(conversations, "add_exchange", AsyncMock())
+
+        @sa_event.listens_for(session.sync_session, "before_commit")
+        def delayed_commit(_: object) -> None:
+            nonlocal now
+            assert publisher.events == []
+            now += 1
+            if fail_commit:
+                raise RuntimeError("history commit failed")
+
+        for outcome in ("after_commit", "after_rollback"):
+            sa_event.listen(
+                session.sync_session, outcome, lambda _, name=outcome: outcomes.append(name)
+            )
+
+        service = RagService(
+            pipeline=_pipeline([_chunk(POLICY, 0.8)]),
+            conversations=conversations,
+            publisher=publisher,
+            provider="fake",
+        )
+        result = await service.ask(QUESTION)
+        assert not session.in_transaction()
+
+    assert outcomes == ["after_rollback" if fail_commit else "after_commit"]
+    assert result.sufficient_context
+    event = _only_event(publisher)
+    assert event.status is RequestStatus.SUCCESS
+    assert event.latency_ms == 1000
+    assert event.error_code == ("conversation_storage_error" if fail_commit else None)

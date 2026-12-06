@@ -63,17 +63,34 @@ Rules:
 - **Reads with the writer's schema.** `EVENT_PARQUET_SCHEMA` lives in
   `app/schemas/events.py`; the consumer writes with it, the service scans with
   it. `app` never imports `consumer` (import-linter contract).
-- **Filter on the Hive `date` column** so partitions outside the window are
-  never opened — a corrupt file in another day does not break the summary
-  (`test_a_corrupt_file_outside_the_window_is_never_opened`). Windows are
-  bounded (default 7 days, at most 90) so cost follows the request.
+- **List the window's `date=` directories by name; never glob the history.**
+  A recursive glob walks every directory before any filter applies, so one
+  unreadable month or a stray `date=invalid` broke today's report. List with
+  `iterdir`, not `glob`: glob swallows permission errors and turns an
+  unreadable day into a day with no requests. Windows are bounded (default
+  7 days, at most 90), so cost follows the request.
+- **The API and the consumer must share the events volume.** In Compose the API
+  once had no mount and answered 200 with zero requests over a full dataset;
+  `tests/unit/test_compose.py` guards it. A missing directory is logged as a
+  warning, because that is what a misconfigured reader sees.
 - **Polars runs off the event loop** (`asyncio.to_thread`), like the consumer.
-- **No data is not an error**: the explicit schema makes an empty glob an empty
-  frame. A corrupt file is `AnalyticsUnavailableError` (503), details logged.
+- **No data is not an error**: the explicit schema makes an empty file list an
+  empty frame. An unreadable file or directory in the window is
+  `AnalyticsUnavailableError` (503), details logged only.
 - Definitions, each pinned by a test that fails without it:
-  `success_rate = success / (success + error)` — rejections excluded, reported
-  as `rejection_rate`; latency avg/p95 over **successful** requests only, p95
-  by nearest rank; empty retrieval = success with `retrieved_chunks == 0`
-  (mirrors `RagRequestEvent.empty_retrieval`, not stored); every rate is `null`
-  when its denominator is 0.
+  - `success_rate = success / (success + error)`; rejections are reported
+    separately as `rejection_rate`.
+  - `requests_by_model` counts all statuses and sums to `total_requests`
+    (specification: "requests grouped by model").
+  - `latency` includes the commit or rollback of the history transaction.
+    A generated answer can still be returned after storage failure. Its
+    completed event then carries `error_code=conversation_storage_error`.
+  - `llm_latency` covers successful requests that called the model
+    (`retrieved_chunks > 0`); empty retrievals never reach it. Not
+    `llm_latency_ms > 0`, which drops real sub-millisecond calls.
+  - p95 is nearest rank, `ceil(0.95·n)`: `interpolation="equiprobable"`.
+    Polars' `"nearest"` rounds the position and is one rank low for many n.
+  - Empty retrieval = success with `retrieved_chunks == 0` (mirrors
+    `RagRequestEvent.empty_retrieval`, not stored).
+  - Rates are unrounded, and `null` when the denominator is 0.
 - Data lags the API by `consumer_flush_interval_seconds`.

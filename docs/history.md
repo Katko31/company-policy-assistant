@@ -87,6 +87,23 @@ unrelated question ("what is the capital of Brazil") at most 0.13.
 
 ## Incidents behind the rules
 
+- **Step 7 audit (2026-12-06), eight findings, all confirmed and fixed with a
+  test that fails without the fix.**
+  - In Compose the API had no `events` mount and would report zero requests
+    over a full dataset.
+  - `requests grouped by model`, required by the specification, was missing.
+  - p95 used Polars' `"nearest"`, one rank low for 56 of 150 sample sizes. The
+    tests had used 3 and 100 values, where the two agree.
+  - A recursive glob let a stray or unreadable directory from another month
+    break today's report.
+  - `latency` stopped before the conversation write.
+  - `llm_latency` averaged in requests that never called the model.
+  - `to=0001-01-01` raised `OverflowError` (500).
+  - Rates rounded one failure in 30 000 to a perfect 1.0.
+
+  Fixing the directory finding exposed a ninth problem: `Path.glob` silently
+  skips an unreadable directory.
+
 - **`rag_rejected_by_threshold` was always 0.** The pipeline passed the
   threshold to `PgVectorStore.search`, which filters in Python after the LIMIT,
   so the context guardrail saw a pre-filtered list. Fixed by searching with

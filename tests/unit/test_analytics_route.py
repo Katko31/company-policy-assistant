@@ -85,3 +85,28 @@ def test_unreadable_dataset_is_503_without_details(client: TestClient, events_ro
     error = response.json()["error"]
     assert error["code"] == "analytics_unavailable"
     assert "part-broken" not in error["message"]
+
+
+def test_a_to_near_year_one_is_422_not_500(client: TestClient) -> None:
+    response = client.get("/api/v1/analytics/summary?to=0001-01-01")
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("target", ["root", "partition", "parent-permission"])
+def test_invalid_dataset_returns_503(client: TestClient, events_root: Path, target: str) -> None:
+    if target == "root":
+        events_root.touch()
+    elif target == "partition":
+        events_root.mkdir()
+        (events_root / f"date={TODAY}").touch()
+    else:
+        events_root.parent.chmod(0)
+    try:
+        response = client.get("/api/v1/analytics/summary")
+    finally:
+        if target == "parent-permission":
+            events_root.parent.chmod(0o700)
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "analytics_unavailable"

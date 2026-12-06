@@ -104,6 +104,7 @@ services:
       # survived while the files it vouches for were gone would skip events.
       # Outside any date= directory, so scans never mistake it for data.
       CONSUMER_CHECKPOINT_PATH: /app/data/events/_checkpoints.json
+      EVENTS_DATA_PATH: /app/data/events
     volumes:
       - events:/app/data/events
     depends_on:
@@ -230,10 +231,15 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       KINESIS_ENDPOINT_URL: http://localstack:4566
+      EVENTS_DATA_PATH: /app/data/events
     ports:
       - "8000:8000"
     volumes:
       - uploads:/app/data/uploads
+      # The consumer's Parquet dataset, read by GET /api/v1/analytics/summary.
+      # Without it the API sees an empty directory and reports zero requests
+      # while the volume is full. Read-only: the consumer is the only writer.
+      - events:/app/data/events:ro
     depends_on:
       postgres:
         condition: service_healthy

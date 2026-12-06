@@ -5,6 +5,8 @@ so these tests read exactly what production reads: same layout, same types,
 same temporary-file convention.
 """
 
+import math
+import random
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -263,3 +265,140 @@ async def test_a_corrupt_file_outside_the_window_is_never_opened(tmp_path: Path)
     summary = await _service(tmp_path).summarize(DAY, DAY)
 
     assert summary.total_requests == 1
+
+
+# --- Audit follow-ups (2026-12-06) ---
+
+
+async def test_requests_are_counted_by_model(tmp_path: Path) -> None:
+    """Required by the specification: "requests grouped by model", all statuses."""
+    events = [
+        make_event(model="gpt-4o-mini"),
+        make_event(model="gpt-4o-mini"),
+        _failed(model="gpt-4o-mini"),
+        make_event(model="gpt-4o"),
+        _rejected(model="gpt-4o"),
+    ]
+
+    summary = await _summary(tmp_path, events)
+
+    assert summary.requests_by_model == {"gpt-4o": 2, "gpt-4o-mini": 3}
+    assert sum(summary.requests_by_model.values()) == summary.total_requests
+
+
+def _nearest_rank(values: list[int], q: float = 0.95) -> int:
+    """The textbook definition, independent of Polars."""
+    ordered = sorted(values)
+    return ordered[math.ceil(q * len(ordered)) - 1]
+
+
+async def test_p95_of_twelve_requests_is_the_slowest(tmp_path: Path) -> None:
+    """ceil(0.95 * 12) = 12. Polars' "nearest" answers 11 here."""
+    summary = await _summary(tmp_path, [make_event(latency_ms=ms) for ms in range(1, 13)])
+
+    assert summary.latency.p95_ms == 12
+
+
+@pytest.mark.parametrize("size", [1, 2, 5, 12, 19, 21, 39, 41, 59, 61])
+async def test_p95_follows_the_nearest_rank_definition(tmp_path: Path, size: int) -> None:
+    """Sizes either side of the multiples of 20, where rounding and ceiling
+    disagree; values shuffled and uneven so position, not value, decides."""
+    rng = random.Random(size)  # noqa: S311 -- reproducible test data, not secrets
+    latencies = [rng.randint(1, 5000) for _ in range(size)]
+
+    summary = await _summary(tmp_path, [make_event(latency_ms=ms) for ms in latencies])
+
+    assert summary.latency.p95_ms == _nearest_rank(latencies)
+
+
+async def test_llm_latency_covers_only_requests_that_called_the_model(tmp_path: Path) -> None:
+    """Eleven empty retrievals never reached the model; their zeros must not
+    turn a one-second call into an 83 ms average."""
+    events = [make_event(retrieved_chunks=0, llm_latency_ms=0) for _ in range(11)]
+    events.append(make_event(retrieved_chunks=3, llm_latency_ms=1000))
+
+    summary = await _summary(tmp_path, events)
+
+    assert summary.llm_latency.avg_ms == 1000.0
+    assert summary.llm_latency.p95_ms == 1000
+
+
+async def test_rates_are_not_rounded(tmp_path: Path) -> None:
+    """Rounding to four digits turned one failure in 30 000 into a perfect 1.0."""
+    summary = await _summary(tmp_path, [make_event(), make_event(), _failed()])
+
+    assert summary.success_rate == 2 / 3
+
+
+@pytest.mark.parametrize(
+    "intruder", ["date=invalid", "notes"], ids=["unparseable-date", "unrelated-directory"]
+)
+async def test_unrelated_directories_do_not_break_the_summary(
+    tmp_path: Path, intruder: str
+) -> None:
+    ParquetEventWriter(tmp_path).write([make_event()])
+    source = next((tmp_path / f"date={DAY.isoformat()}").glob("*.parquet"))
+    (tmp_path / intruder).mkdir()
+    (tmp_path / intruder / "copy.parquet").write_bytes(source.read_bytes())
+
+    summary = await _service(tmp_path).summarize(DAY, DAY)
+
+    assert summary.total_requests == 1
+
+
+async def test_an_unreadable_partition_outside_the_window_is_never_listed(
+    tmp_path: Path,
+) -> None:
+    ParquetEventWriter(tmp_path).write([make_event()])
+    locked = tmp_path / "date=2026-10-01"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        summary = await _service(tmp_path).summarize(DAY, DAY)
+    finally:
+        locked.chmod(0o755)
+
+    assert summary.total_requests == 1
+
+
+async def test_an_unreadable_partition_inside_the_window_is_reported(tmp_path: Path) -> None:
+    ParquetEventWriter(tmp_path).write([make_event()])
+    locked = tmp_path / f"date={DAY.isoformat()}"
+    locked.chmod(0)
+    try:
+        with pytest.raises(AnalyticsUnavailableError):
+            await _service(tmp_path).summarize(DAY, DAY)
+    finally:
+        locked.chmod(0o755)
+
+
+def test_a_to_near_year_one_is_refused_not_a_crash(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError):
+        _service(tmp_path).resolve_window(None, date(1, 1, 1))
+
+
+async def test_a_missing_events_directory_is_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Also what an API pointed at the wrong volume sees; it must not look like
+    a quiet week in silence."""
+    await _service(tmp_path / "nowhere").summarize(DAY, DAY)
+
+    assert "Events directory does not exist" in caplog.text
+
+
+async def test_replays_and_scans_use_literal_paths(tmp_path: Path) -> None:
+    root = tmp_path / "events[1]"
+    writer = ParquetEventWriter(root)
+    event = make_event()
+    assert writer.write([event]).written == 1
+    assert writer.write([event]).duplicates == 1
+    assert (await _service(root).summarize(DAY, DAY)).total_requests == 1
+
+
+async def test_provider_totals_can_exceed_int32(tmp_path: Path) -> None:
+    summary = await _summary(
+        tmp_path, [make_event(retry_count=2**30, rate_limit_count=2**30) for _ in range(2)]
+    )
+    assert summary.retries.total == 2**31
+    assert summary.rate_limits.total == 2**31

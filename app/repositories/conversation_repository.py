@@ -15,6 +15,21 @@ class ConversationRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
+    async def store_exchange(
+        self, conversation_id: uuid.UUID, *, question: str, answer: str, metadata: dict[str, Any]
+    ) -> None:
+        """Commit both messages together and roll back if writing or committing fails.
+
+        Precondition: the session has no active transaction (`begin()` raises
+        otherwise). `RagPipeline` commits its read transaction before the
+        model call, which is what satisfies it.
+        """
+        async with self._session.begin():
+            conversation = await self.get_or_create(conversation_id)
+            await self.add_exchange(
+                conversation, question=question, answer=answer, metadata=metadata
+            )
+
     async def get_or_create(self, conversation_id: uuid.UUID) -> Conversation:
         """Fetch a conversation, creating it if the id is new.
 

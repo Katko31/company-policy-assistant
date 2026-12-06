@@ -32,6 +32,7 @@ RUN groupadd --system app && useradd --system --gid app --create-home app
 WORKDIR /app
 
 COPY --from=builder --chown=app:app /app /app
+RUN install -d -o app -g app /app/data/events /app/data/uploads
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \

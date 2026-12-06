@@ -39,6 +39,16 @@ make consumer    # in a third: turn chat events into Parquet under data/events
 The worker is a separate process, so `make dev` alone accepts uploads but never
 finishes them — they stay `pending` until a worker runs.
 
+In the Compose `full` profile, the consumer and API share the `events` volume
+at `/app/data/events`. Host processes use `EVENTS_DATA_PATH` from their environment.
+New volumes inherit the application user's ownership from the image. If an
+existing events volume reports `Permission denied` when creating a date directory,
+repair its top-level ownership once with the rebuilt image:
+
+```bash
+docker compose --profile full run --rm --no-deps --user root --entrypoint chown consumer app:app /app/data/events
+```
+
 Every chat request publishes one analytics event to Kinesis when
 `EVENT_PUBLISHER=kinesis` (the template's value; the code default `none`
 discards them). Publishing is buffered and runs in the background: a slow or

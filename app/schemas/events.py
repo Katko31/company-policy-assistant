@@ -109,8 +109,11 @@ class RagRequestEvent(BaseEvent):
     # for a provider that throttles every other call, as long as retries win.
     rate_limit_count: int = Field(default=0, ge=0)
 
-    # A stable code from app/core/exceptions.py, never the exception message:
-    # messages can carry vendor text, and codes are what an aggregation groups by.
+    # Use stable error codes only. Never include exception messages: they can
+    # carry vendor text, and codes are what an aggregation groups by. The type
+    # accepts any string, so `str(exc)` would pass unnoticed. A completed answer
+    # may carry conversation_storage_error if its best-effort history write
+    # failed.
     error_code: str | None = None
 
     @property

@@ -27,3 +27,19 @@ verifying nothing. Anything that can skip must use all three:
   `EVENT_PUBLISHER=none`; LocalStack tests create and delete a throwaway stream.
 - Invariants that only a real database can show (transaction windows, HNSW
   index, cascades) need real-database tests — stubs hide them.
+
+## Telemetry tests
+
+- **Never install OpenTelemetry globals.** Build a provider with an in-memory
+  exporter or reader and pass it in (`instrument_app(app, tracer_provider=…)`);
+  for spans and metrics recorded by application code use the `spans` and
+  `recorded_metrics` fixtures. The globals accept one provider per process.
+- **A leak test checks the serialized OTLP message**, not a list of fields:
+  a field list once skipped the span context, and `tracestate` leaked past it.
+  Use `encode_spans` / `encode_metrics`.
+- **Make sure the thing under test happened.** Exemplars exist only inside a
+  sampled span; a Celery or httpx test must assert spans or requests were
+  produced. Each such test asserts it before checking for the leak.
+- Meter providers in tests use `metric_views()`, as production does.
+- The global propagator lives in `opentelemetry.propagate._HTTP_TEXT_FORMAT`;
+  patching `propagator` instead silently changes nothing.

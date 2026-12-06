@@ -18,9 +18,17 @@ specification: `description.odt`; the step list below is the plan.
 ## Where things stand
 
 Steps 1–8 done and verified against real infrastructure; **step 9 is next**.
-Step 8's audit findings are fixed but not yet re-audited. The Compose `full`
-and `observability` profiles were run end to end together (`make up-all`).
-Verification records and the incidents behind the rules: `docs/history.md`.
+Step 8 is committed (`1720126`, **not pushed**) after four Codex audit
+rounds; the fourth round's two fixes (propagation, exemplars) have not been
+re-audited. The Compose `full` and `observability` profiles were run end to
+end together (`make up-all`). Verification records and the incidents behind
+the rules: `docs/history.md`.
+
+- **Step 9 starts by re-reading `description.odt`**: much of its list already
+  exists (integration tests for ingestion, chat, recovery, LocalStack
+  publishing; `test_compose.py`). Find the gaps rather than rewrite.
+- `docs/architecture.png` is untracked and unreferenced; it predates step 8.
+  Ask before committing or deleting it.
 
 - Integration tests wipe `documents`, `conversations` and staged uploads. Run
   `make seed` (with `make dev` and `make worker` up) before trying a question.
@@ -199,6 +207,15 @@ Each step is a separate session and leaves the app working and verifiable.
   `llm_request_timeout_seconds`. No per-request budget yet; a raised retry count
   is a concurrency change too.
 - **429 backoff ignores `Retry-After`.** Worth honouring under real load.
+- **Telemetry (step 8), details in `app/core/CLAUDE.md`:**
+  - A counter increment before Prometheus' first scrape of its zero (about
+    20 s after a process starts) is invisible to `increase()`. For a single
+    early storage failure, the stored event is the record.
+  - An inbound `traceparent` with the sampled flag off makes that request
+    unsampled: a caller can keep its request out of traces.
+  - Celery logs a failed task's exception message in its own error log. Our
+    tasks raise normalised errors, so this is narrow, but it is outside the
+    span sanitizer.
 
 ## Out of scope
 

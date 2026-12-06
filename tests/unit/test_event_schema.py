@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from pydantic import ValidationError
 
-from app.schemas.events import RagRequestEvent
+from app.schemas.events import EVENT_PARQUET_SCHEMA, RagRequestEvent
 from tests.fixtures.events import make_event
 
 
@@ -68,3 +68,9 @@ def test_event_carries_no_conversation_text() -> None:
     fields = set(RagRequestEvent.model_fields)
 
     assert not fields & {"question", "answer", "text", "prompt", "passages", "content"}
+
+
+def test_parquet_schema_covers_every_field() -> None:
+    """The writer stores and the analytics service reads these columns. A field
+    added to the event and not here would be silently dropped from the dataset."""
+    assert set(EVENT_PARQUET_SCHEMA) == set(RagRequestEvent.model_fields)

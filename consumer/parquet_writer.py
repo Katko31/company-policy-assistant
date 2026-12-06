@@ -36,29 +36,7 @@ from pathlib import Path
 
 import polars as pl
 
-from app.schemas.events import RagRequestEvent
-
-EVENT_SCHEMA: dict[str, pl.DataType] = {
-    "event_id": pl.String(),
-    "schema_version": pl.Int32(),
-    "timestamp": pl.Datetime("us", "UTC"),
-    "event_type": pl.String(),
-    "status": pl.String(),
-    "request_id": pl.String(),
-    "conversation_id": pl.String(),
-    "provider": pl.String(),
-    "model": pl.String(),
-    "latency_ms": pl.Int64(),
-    "llm_latency_ms": pl.Int64(),
-    "input_tokens": pl.Int64(),
-    "output_tokens": pl.Int64(),
-    "retrieved_chunks": pl.Int32(),
-    "rejected_by_threshold": pl.Int32(),
-    "sufficient_context": pl.Boolean(),
-    "retry_count": pl.Int32(),
-    "rate_limit_count": pl.Int32(),
-    "error_code": pl.String(),
-}
+from app.schemas.events import EVENT_PARQUET_SCHEMA, RagRequestEvent
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,7 +113,7 @@ def _to_row(event: RagRequestEvent) -> dict[str, object]:
 
 def _write_file(partition: Path, events: list[RagRequestEvent]) -> Path:
     partition.mkdir(parents=True, exist_ok=True)
-    frame = pl.DataFrame([_to_row(e) for e in events], schema=EVENT_SCHEMA)
+    frame = pl.DataFrame([_to_row(e) for e in events], schema=EVENT_PARQUET_SCHEMA)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     final = partition / f"part-{stamp}-{uuid.uuid4().hex[:8]}.parquet"
     # The temporary name must not match "*.parquet", or a concurrent scan

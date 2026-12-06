@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Literal
 
+import polars as pl
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 SCHEMA_VERSION = 1
@@ -125,3 +126,33 @@ class RagRequestEvent(BaseEvent):
         and the request id spreads them evenly.
         """
         return str(self.conversation_id or self.request_id)
+
+
+# Column types of the Parquet dataset the consumer writes and the analytics
+# service reads. One definition for both sides: inferred types differ between
+# batches (an all-null `error_code` infers Null in one file and String in the
+# next), and a reader that guessed would disagree with the writer the first time
+# a column was empty. Enums and UUIDs are stored as their string values.
+# Keep in step with `RagRequestEvent`; `test_parquet_schema_covers_every_field`
+# fails when a field is added to one and not the other.
+EVENT_PARQUET_SCHEMA: dict[str, pl.DataType] = {
+    "event_id": pl.String(),
+    "schema_version": pl.Int32(),
+    "timestamp": pl.Datetime("us", "UTC"),
+    "event_type": pl.String(),
+    "status": pl.String(),
+    "request_id": pl.String(),
+    "conversation_id": pl.String(),
+    "provider": pl.String(),
+    "model": pl.String(),
+    "latency_ms": pl.Int64(),
+    "llm_latency_ms": pl.Int64(),
+    "input_tokens": pl.Int64(),
+    "output_tokens": pl.Int64(),
+    "retrieved_chunks": pl.Int32(),
+    "rejected_by_threshold": pl.Int32(),
+    "sufficient_context": pl.Boolean(),
+    "retry_count": pl.Int32(),
+    "rate_limit_count": pl.Int32(),
+    "error_code": pl.String(),
+}

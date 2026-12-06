@@ -9,6 +9,7 @@ keeps them tied to the application instance instead of to module-level globals.
 """
 
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, Request
@@ -23,6 +24,7 @@ from app.integrations.vector_store.pgvector_store import PgVectorStore
 from app.pipelines.rag_pipeline import RagPipeline
 from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.document_repository import DocumentRepository
+from app.services.analytics_service import AnalyticsService
 from app.services.ingestion_service import IngestionService
 from app.services.rag_service import RagService
 
@@ -162,3 +164,16 @@ def get_document_repository(session: DbSessionDep) -> DocumentRepository:
 
 DocumentRepositoryDep = Annotated[DocumentRepository, Depends(get_document_repository)]
 """Document repository scoped to the current request."""
+
+
+def get_analytics_service(settings: SettingsDep) -> AnalyticsService:
+    """Build the analytics service over the consumer's Parquet dataset.
+
+    Per request and cheap: it holds a path, not a connection. Tests point it at
+    a temporary directory through `dependency_overrides`.
+    """
+    return AnalyticsService(Path(settings.events_data_path))
+
+
+AnalyticsServiceDep = Annotated[AnalyticsService, Depends(get_analytics_service)]
+"""Aggregates stored chat events."""

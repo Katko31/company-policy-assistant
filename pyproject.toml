@@ -192,3 +192,12 @@ forbidden_modules = [
     "app.integrations",
     "app.guardrails",
 ]
+
+[[tool.importlinter.contracts]]
+name = "The application does not import the consumer"
+type = "forbidden"
+# The consumer depends on app (the event schemas), never the reverse. Step 7
+# moved the Parquet column schema into app/schemas/events.py so the analytics
+# service could read with the writer's types without reaching into consumer/.
+source_modules = ["app"]
+forbidden_modules = ["consumer"]

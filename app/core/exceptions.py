@@ -168,6 +168,18 @@ class QueueUnavailableError(ExternalServiceError):
     error_code = "queue_unavailable"
 
 
+class AnalyticsUnavailableError(AppError):
+    """The event dataset could not be read (a corrupt or unreadable file).
+
+    503 rather than 500: the request was fine and the data store is what is
+    broken. An empty dataset is *not* this error -- no traffic yet is a valid
+    answer, reported as zero requests.
+    """
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    error_code = "analytics_unavailable"
+
+
 # --- Handlers ---
 
 

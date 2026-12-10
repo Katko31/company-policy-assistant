@@ -12,24 +12,22 @@ publishes an analytics event to Kinesis. A consumer writes events to Parquet; a
 Polars service aggregates them. The path is instrumented with OpenTelemetry.
 
 The goal is **learning the technologies**, not shipping a product: small and
-locally runnable, structured with real production practices. Original
-specification: `description.odt`; README's status table lists the steps.
+locally runnable, structured with real production practices. The
+specification is the owner's own plan, written before the first step
+(`description.odt`, in Russian); README's status table lists the steps.
 
 ## Where things stand
 
-Steps 1–11 are done, each in its own session, leaving the app working and
-verifiable, and each audited by Codex. Steps 1–11 are merged into
-`origin/main` (step 11, frontend and Playwright, as PR #4). What was verified,
-and the incidents behind the rules: `docs/history.md`.
+Steps 1–12 are done, each in its own session, leaving the app working and
+verifiable, each audited by Codex and merged into `origin/main` (step 12,
+Terraform against LocalStack, as PR #5). What was verified, and the
+incidents behind the rules: `docs/history.md`.
 
 - The step 8 audit's fourth-round fixes (propagation, exemplars) were never
   re-audited on their own.
-- **In progress: step 12, Terraform against LocalStack, on `feat/terraform`.**
-  No AWS account: every resource is applied to LocalStack only.
-- **Then: citation footnotes, then the LangChain work, each in its own
-  branch, not `main`.** The user leads the LangChain work;
-  read `docs/interview/refactoring-plan.ru.md` (local only, git-excluded) first,
-  and do not create the branch until asked.
+- **Next, each in its own branch, not `main`:** remove pip from the runtime
+  image, citation footnotes, then the LangChain work. The user leads the
+  LangChain work; do not create its branch until asked.
 
 - Integration tests wipe `documents`, `conversations` and staged uploads. Run
   `make seed` (with `make dev` and `make worker` up) before trying a question.
@@ -114,7 +112,7 @@ once, kept here so they are never out of view.
 | Mechanism | What it does | Where |
 |---|---|---|
 | Git pre-commit hook | Runs `make check`; for commits touching code, starts infrastructure (`make up`) and runs `make check-all` so integration and LocalStack tests run for real. Without Docker a code commit is refused. Commits touching `frontend/` also run `make fe-check` and `make e2e-ui`. | `.githooks/pre-commit`, activated by `make hooks` |
-| Git pre-push hook | Refuses a push to `main` (and its deletion): `main` changes only through a PR. Stands in for a GitHub ruleset, which the free plan does not enforce on a private repository; the ruleset exists and takes over on a plan change. | `.githooks/pre-push`, activated by `make hooks` |
+| Git pre-push hook | Refuses a push to `main` (and its deletion): `main` changes only through a PR. Mirrors a GitHub ruleset, which the free plan enforces only on a public repository; it guarded `main` alone while the repository was private, and still stops the push locally, before GitHub does. | `.githooks/pre-push`, activated by `make hooks` |
 | Claude `PreToolUse` hook | Blocks `git commit` when `core.hooksPath` is unset. | `.claude/settings.json` |
 | Claude `PostToolUse` hook | Runs `ruff format` and `ruff check --fix` on edited `.py` files. | `.claude/settings.json` |
 | import-linter | Layer rules as three `forbidden` contracts. | `pyproject.toml` |
@@ -205,13 +203,13 @@ containers and takes port 8000, so stop it before `make dev`.
 | LLM access | OpenAI platform API: `gpt-4o-mini` for chat, `text-embedding-3-large` truncated to 1536. Replaced Azure OpenAI (access lost; code in git history). Ollama rejected for now: 768/1024-wide embeddings need a migration. `LLM_PROVIDER=fake` is the offline default and what tests use. |
 | Embedding size | 1536 for every provider, so the schema survives a switch. |
 | Secrets | `.env` + `.gitignore` + deny rules + `SecretStr`. SOPS/age only for a shared repository. |
-| Async ingestion | Celery + Redis. The specification banned them; its author revised that. |
+| Async ingestion | Celery + Redis. The specification banned them; the owner revised that. |
 | Metrics | Through OpenTelemetry: every process pushes OTLP to the Collector, which forwards traces to Tempo and exposes metrics for Prometheus. No `prometheus-client`, no `/metrics` route. |
 | LangSmith | Skipped: it would send full prompts and answers to a third party, against the telemetry rule. The `LANGSMITH_*` settings are unused. |
 | `DocumentStatus` | All four values are live, each with the code that writes it. Never keep unreachable states. |
 | CD | A green `main` publishes the image to GHCR (`sha-…`, `latest`); a `vX.Y.Z` tag publishes a release. No deployment until `/chat` has authentication. |
-| Frontend | The specification said "do not implement a frontend"; the user revised it in step 11. React 19 + Vite + TypeScript 5.9 (pinned by its tools' peer ranges), no UI library. Built in a Node stage of the Dockerfile and served by FastAPI (`GET /`, `/assets` only): one origin, no CORS, one scanned image. Types generated from OpenAPI rather than a hand-written client or zod schemas. |
-| Git | `main`, changed only through a PR with green CI; remote `origin` = private `git@github.com:Katko31/company-policy-assistant.git` over SSH. `gh` is installed with a read-only token: it reads PRs and runs, but cannot merge, so the user merges in the web UI. Commit and push only when asked — a commit is not a push. |
+| Frontend | The specification said "do not implement a frontend"; the owner revised it in step 11. React 19 + Vite + TypeScript 5.9 (pinned by its tools' peer ranges), no UI library. Built in a Node stage of the Dockerfile and served by FastAPI (`GET /`, `/assets` only): one origin, no CORS, one scanned image. Types generated from OpenAPI rather than a hand-written client or zod schemas. |
+| Git | `main`, changed only through a PR with green CI; remote `origin` = `git@github.com:Katko31/company-policy-assistant.git` over SSH. `gh` is installed with a read-only token: it reads PRs and runs, but cannot merge, so the user merges in the web UI. Commit and push only when asked — a commit is not a push. |
 
 ## Known limitations, accepted deliberately
 

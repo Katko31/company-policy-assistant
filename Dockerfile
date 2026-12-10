@@ -18,7 +18,7 @@ COPY frontend ./
 RUN npm run build
 
 
-FROM python:3.12-slim AS builder
+FROM python:3.13-slim AS builder
 
 # Pinned, matching CI and the local toolchain: an unpinned tool makes the
 # published image depend on the day it was built.
@@ -42,7 +42,7 @@ COPY alembic.ini ./
 RUN uv sync --frozen --no-dev
 
 
-FROM python:3.12-slim AS runtime
+FROM python:3.13-slim AS runtime
 
 # The official image is rebuilt on its own schedule, so it can ship Debian
 # packages (libc, openssl) for days after a security fix is out. CI's image

@@ -54,6 +54,8 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# The specification is kept verbatim, including the code in its examples.
+extend-exclude = ["docs/specification.md"]
 
 [tool.ruff.lint]
 select = [

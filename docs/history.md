@@ -77,7 +77,7 @@ loaded into every Claude Code session. The rules these stories justify live in
   - a storage failure left uncounted;
   - a dashboard query naming a metric that is not exported.
 - **Step 9 — Integration tests and documentation.**
-  - Re-read against `description.odt`: most of its test list already existed.
+  - Re-read against the specification (`docs/specification.md`): most of its test list already existed.
     Two gaps were closed. `test_chat_provider.py` runs chat through the
     production OpenAI adapters with `httpx.MockTransport` in place of the
     network (`http_client=` on `build_client`). `test_analytics_e2e.py` follows

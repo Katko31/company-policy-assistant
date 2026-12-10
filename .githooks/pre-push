@@ -3,11 +3,10 @@
 # Refuses a push to main: main changes only through a pull request with green
 # CI (.github/workflows/ci.yml).
 #
-# GitHub would enforce this with a ruleset, but rulesets are not enforced on a
-# private repository on the free plan. The ruleset is kept in the repository
-# settings and takes over if the plan changes; until then this hook is the
-# guard. Like pre-commit it is local and can be bypassed -- its job is to stop
-# an accidental push, not a deliberate one.
+# On the server, a GitHub ruleset can enforce the same, but the free plan
+# applies rulesets to public repositories only; on a private one this hook is
+# the only guard. Like pre-commit it can be bypassed -- its job is to stop an
+# accidental push, not a deliberate one.
 #
 # Git passes one line per ref being pushed on stdin:
 #   <local ref> <local sha> <remote ref> <remote sha>

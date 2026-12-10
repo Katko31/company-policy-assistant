@@ -11,7 +11,10 @@ FastAPI, pgvector, Kinesis, Polars, OpenTelemetry, TypeScript, Playwright — so
 the application stays small and runs locally, while following real production
 practices.
 
-## Status
+How it works, in diagrams — components, upload, document status, chat, events,
+observability, CI: [`docs/architecture.md`](docs/architecture.md).
+
+## Status: all 12 steps done
 
 | Step | Content | Status |
 |----|-----------|--------|
@@ -26,7 +29,7 @@ practices.
 | 9 | Integration tests, documentation | done |
 | 10 | CI/CD: GitHub Actions, image scan, GHCR | done |
 | 11 | Web interface (TypeScript, React), Playwright tests in CI | done |
-| 12 | Terraform: the event stream as code, applied to LocalStack, checked in CI | in progress |
+| 12 | Terraform: the event stream as code, applied to LocalStack, checked in CI | done |
 
 ## Quick start
 
@@ -124,17 +127,19 @@ targets as the hook:
 | `e2e` | `make e2e-ui` (18 browser tests, API mocked), `make e2e` (upload → indexing → cited answer on a throwaway stack); traces and the HTML report are kept as an artifact on failure |
 | `image` | after the other three: builds the image, scans it with Trivy (fixable CRITICAL/HIGH fail), and on `main` or a tag publishes it to GHCR |
 
-`main` accepts changes only through a pull request with all four jobs green.
-GitHub does not enforce rulesets on a private repository on the free plan, so
-a `pre-push` hook (`.githooks/pre-push`, activated by `make hooks`) refuses a
-push to `main` locally; bypass deliberately with `git push --no-verify`.
+By convention `main` changes only through a pull request with all four jobs
+green. A `pre-push` hook (`.githooks/pre-push`, activated by `make hooks`)
+refuses a push to `main` locally; bypass deliberately with
+`git push --no-verify`. On the server, a GitHub ruleset can enforce the same
+only on a public repository: the free plan does not apply rulesets to private
+ones.
 CI holds no secrets: tests use `LLM_PROVIDER=fake`, and `.env` comes from
 `.env.example`. Dependabot proposes weekly updates for actions, Python
 packages, the Terraform AWS provider and the base image, and each one goes through the same pipeline.
 
 Published tags: `sha-<commit>`, `main` and `latest` for `main`; `1.2.3` and
-`1.2` for a `v1.2.3` tag. The package is private like the repository, so
-pulling it needs a personal access token with `read:packages`:
+`1.2` for a `v1.2.3` tag. The package is private (its visibility is set apart
+from the repository's), so pulling it needs a personal access token with `read:packages`:
 
 ```bash
 echo "$TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
@@ -524,15 +529,17 @@ independent layers provide this:
 With `LLM_PROVIDER=fake` the application starts without a `.env` file at all:
 every non-secret setting has a sensible default.
 
-## Where this differs from the original specification
+## Where this differs from the original plan
 
-The project began from a written specification. Some choices changed along the
+Before the first line of code I wrote my own specification for this project
+([`docs/specification.md`](docs/specification.md)): the architecture, the
+endpoints, the test list and the constraints. Some choices changed along the
 way, on purpose:
 
 | Specification | Here | Why |
 |---|---|---|
 | Azure OpenAI | OpenAI platform API (`gpt-4o-mini`, `text-embedding-3-large` at 1536) | Azure access was lost; the adapter sits behind the same protocol, so only `integrations/` changed |
-| No Celery or Redis | Celery + Redis for ingestion | Embedding a large document does not belong inside an HTTP request; the restriction was lifted |
+| No Celery or Redis | Celery + Redis for ingestion | Embedding a large document does not belong inside an HTTP request, so I lifted my own restriction |
 | LangSmith tracing | Not used | It would send full prompts and answers to a third party, which the telemetry rules forbid |
 | Prometheus metrics endpoint | Metrics pushed over OTLP to the Collector | One telemetry pipeline for traces and metrics, from every process |
 | "Do not implement a frontend; Swagger UI is sufficient" | A small React page with Playwright tests | Added to practise TypeScript and browser testing; Swagger stays at `/docs` |

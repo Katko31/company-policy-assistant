@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 .PHONY: help install hooks dev worker worker-status beat sweep consumer seed lint lint-imports format typecheck test test-integration check check-all check-provider check-migrations smoke smoke-check env require-env \
         up up-all up-obs down logs psql dashboard migrate migrate-down migration reset-db \
-        api-types fe-install fe-dev fe-check fe-format
+        api-types fe-install fe-dev fe-check fe-format fe-browsers e2e-ui e2e
 
 help:  ## Show available commands
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -165,6 +165,35 @@ fe-check:  ## Frontend: ESLint, Prettier, TypeScript, generated API types up to 
 
 fe-format:  ## Format the frontend code
 	cd frontend && npm run --silent format
+
+# Chromium at the build this Playwright version expects. In CI (CI=true) also
+# the system libraries it needs; a desktop that runs a browser has them.
+fe-browsers:  ## Install the Chromium build Playwright uses (once per Playwright version)
+	cd frontend && npx playwright install $(if $(CI),--with-deps) chromium
+
+e2e-ui:  ## Browser tests of the page with a mocked API (no backend; builds and previews the page)
+	cd frontend && npm run --silent test:ui
+
+# A separate Compose project with its own database, queue and volumes
+# (docker-compose.e2e.yml explains the isolation), deleted afterwards whatever
+# the outcome. The development stack is never touched. The browser and the
+# readiness check are given the same address, so the test cannot drift to
+# another API. E2E_KEEP=1 leaves the stack up for inspection.
+E2E_PROJECT := policy-e2e
+E2E_PORT ?= 8100
+E2E_URL := http://127.0.0.1:$(E2E_PORT)
+E2E_COMPOSE := E2E_PORT=$(E2E_PORT) docker compose -p $(E2E_PROJECT) \
+	-f docker-compose.yml -f docker-compose.e2e.yml --profile full
+
+e2e: require-env  ## Browser journey against a throwaway full stack (own project, fake provider, :8100)
+	@$(E2E_COMPOSE) up -d --build localstack app worker \
+		&& $(MAKE) --no-print-directory smoke-check \
+			SMOKE_URL=$(E2E_URL)/health SMOKE_PAGE_URL=$(E2E_URL)/ \
+		&& (cd frontend && E2E_BASE_URL=$(E2E_URL) npm run --silent test:e2e); \
+	status=$$?; \
+	if [ $$status -ne 0 ]; then $(E2E_COMPOSE) logs --no-color --tail=200; fi; \
+	if [ -z "$(E2E_KEEP)" ]; then $(E2E_COMPOSE) down -v --remove-orphans; fi; \
+	exit $$status
 
 # Catches a broken downgrade() before anyone needs it to roll back. Runs on a
 # throwaway database created inside the local container and dropped afterwards,

@@ -14,7 +14,9 @@
     "format": "prettier --write .",
     "api-types": "openapi-typescript openapi.json --output src/api/schema.ts",
     "api-types:check": "openapi-typescript openapi.json --output src/api/schema.ts --check",
-    "check": "npm run lint && npm run typecheck && npm run api-types:check && npm run build"
+    "check": "npm run lint && npm run typecheck && npm run api-types:check && npm run build",
+    "test:ui": "playwright test",
+    "test:e2e": "E2E_STACK=1 playwright test"
   },
   "dependencies": {
     "react": "^19.3.1",
@@ -22,6 +24,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.2",
     "@types/node": "^22.20.8",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

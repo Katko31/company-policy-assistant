@@ -17,6 +17,12 @@ export default defineConfig({
       "/health": API_TARGET,
     },
   },
+  // `vite preview` would inherit the proxy above and send any API call the UI
+  // tests forgot to mock to a real API on :8000. Without a proxy such a call
+  // reaches no backend, and the test fixture fails the test for it.
+  preview: {
+    proxy: {},
+  },
   build: {
     outDir: "dist",
     // Source maps would publish the original source next to the bundle.

@@ -149,9 +149,13 @@ loaded into every Claude Code session. The rules these stories justify live in
   without the fake provider or without its container-name reset, the smoke
   check against an image without the page, a failing cleanup. Two journeys
   and the UI suite ran at once and all passed, leaving no project or volume.
-  The page was also checked in Chromium for CSP violations (none). **Not yet
-  run in GitHub Actions**: the branch had not been pushed when this was
-  written.
+  The page was also checked in Chromium for CSP violations (none).
+
+  *First CI run (PR #4) green on the first attempt, about 6 minutes:*
+  `checks` 1 min (`fe-check` included), `tests` 2.5 min (`make smoke` found
+  the page in the image), `e2e` 2.5 min (18 UI tests, then the journey on a
+  throwaway project at a Docker-chosen port), `image` 3 min after the other
+  three. The Playwright browser cache was empty on that run.
 
 ## Live runs
 

@@ -13,6 +13,7 @@ from app.api.dependencies import (
     DocumentRepositoryDep,
     IngestionServiceDep,
 )
+from app.api.responses import INVALID_REQUEST, MALFORMED_BODY, error_responses
 from app.core.exceptions import IngestionError, NotFoundError
 from app.core.logging import get_logger
 from app.schemas.documents import (
@@ -67,9 +68,13 @@ async def _read_within_limit(file: UploadFile, limit: int) -> bytes:
     response_model=UploadAcceptedResponse,
     status_code=status.HTTP_202_ACCEPTED,
     summary="Upload a policy document for processing",
-    responses={
-        400: {"description": "The file is empty, too large, or of an unsupported type"},
-    },
+    responses=error_responses(
+        {
+            400: f"The file is empty, too large, or of an unsupported type. {MALFORMED_BODY}",
+            422: INVALID_REQUEST,
+            503: "The processing queue is unavailable; nothing was stored",
+        }
+    ),
 )
 async def upload_document(
     service: IngestionServiceDep,
@@ -109,7 +114,7 @@ async def upload_document(
     "/{document_id}",
     response_model=DocumentStatusResponse,
     summary="Check the processing status of a document",
-    responses={404: {"description": "No such document"}},
+    responses=error_responses({404: "No such document", 422: INVALID_REQUEST}),
 )
 async def get_document(
     document_id: uuid.UUID,
@@ -139,6 +144,7 @@ async def get_document(
     "",
     response_model=DocumentListResponse,
     summary="List uploaded documents",
+    responses=error_responses({422: INVALID_REQUEST}),
 )
 async def list_documents(
     repository: DocumentRepositoryDep,

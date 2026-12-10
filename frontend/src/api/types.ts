@@ -12,3 +12,4 @@ export type UploadAcceptedResponse = Schemas["UploadAcceptedResponse"];
 export type ChatRequest = Schemas["ChatRequest"];
 export type ChatResponse = Schemas["ChatResponse"];
 export type Source = Schemas["Source"];
+export type ErrorResponse = Schemas["ErrorResponse"];

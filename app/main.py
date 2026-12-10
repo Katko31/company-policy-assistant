@@ -15,6 +15,8 @@ from dataclasses import asdict
 
 from fastapi import FastAPI
 
+from app.api.frontend import mount_frontend
+from app.api.responses import error_responses
 from app.api.routes import analytics, chat, documents, health
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
@@ -123,6 +125,8 @@ def create_app() -> FastAPI:
             "relevant passages, and answer questions with source citations."
         ),
         version="0.1.0",
+        # Any route can fail unexpectedly; the handler answers in the shared shape.
+        responses=error_responses({500: "Unexpected server error"}),
         lifespan=lifespan,
         # Interactive docs are hidden in production: they expose the full API
         # surface along with request examples.
@@ -139,6 +143,8 @@ def create_app() -> FastAPI:
     app.include_router(documents.router)
     app.include_router(chat.router)
     app.include_router(analytics.router)
+    # Last: an API route must always win over a static file of the same path.
+    mount_frontend(app)
 
     return app
 

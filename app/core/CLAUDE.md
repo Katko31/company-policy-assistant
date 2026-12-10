@@ -17,6 +17,17 @@
   (`tests/unit/test_logging.py`); still avoid reserved names.
 - Never put credentials, full prompts, chunk text or full LLM responses into
   logs or telemetry attributes.
+- **Every error leaves as `ErrorResponse`** (`app/schemas/errors.py`):
+  `register_exception_handlers` also replaces FastAPI's request-validation and
+  Starlette's HTTP handlers, whose bodies echo the input. Routes declare each
+  failure status with `app.api.responses.error_responses`, 422 included
+  whenever they take parameters, and 400 whenever they take a body (FastAPI
+  answers an undecodable body with 400 before validation);
+  `tests/unit/test_openapi_errors.py` enforces it, because the frontend's
+  types are generated from that declaration.
+- **The frontend is served by `app/api/frontend.py`: `GET /` and `/assets`
+  only, never a catch-all mount at `/`** — a mount matches every path fully
+  and stole a wrong-method request from its API route (405 without `Allow`).
 
 ## Telemetry (`telemetry.py`)
 

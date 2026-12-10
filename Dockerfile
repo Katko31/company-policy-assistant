@@ -2,6 +2,22 @@
 # finished virtualenv is copied into the runtime image. Build tooling and the
 # uv cache never reach the shipped image.
 
+# The frontend is built in its own stage: Node and node_modules never reach the
+# shipped image, only the static files in dist/. `npm run build` type-checks
+# before bundling, so a type error fails the image build too.
+FROM node:22-slim AS frontend
+
+WORKDIR /frontend
+
+# Installed before the source is copied, so this layer is reused until the
+# lockfile changes. `npm ci` fails if the lock and package.json disagree.
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-fund --no-audit
+
+COPY frontend ./
+RUN npm run build
+
+
 FROM python:3.12-slim AS builder
 
 # Pinned, matching CI and the local toolchain: an unpinned tool makes the
@@ -42,6 +58,8 @@ RUN groupadd --system app && useradd --system --gid app --create-home app
 WORKDIR /app
 
 COPY --from=builder --chown=app:app /app /app
+# Read-only for the app user: served, never written.
+COPY --from=frontend /frontend/dist /app/frontend/dist
 RUN install -d -o app -g app /app/data/events /app/data/uploads
 
 ENV PATH="/app/.venv/bin:$PATH" \

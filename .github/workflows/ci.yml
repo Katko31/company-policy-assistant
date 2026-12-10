@@ -52,6 +52,19 @@ jobs:
         run: make typecheck
       - name: Architectural boundaries
         run: make lint-imports
+      # The frontend gate: ESLint, Prettier, TypeScript, generated API types
+      # up to date with openapi.json, and a production build. The Python
+      # tests check openapi.json against the application; this checks the
+      # TypeScript against openapi.json -- together, the chain is closed.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: make fe-install
+      - name: Frontend checks
+        run: make fe-check
 
   tests:
     name: tests

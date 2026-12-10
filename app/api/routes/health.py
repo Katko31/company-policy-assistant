@@ -39,7 +39,11 @@ _STREAM_CHECK_TIMEOUT_SECONDS = 3.0
     "/health",
     response_model=HealthResponse,
     summary="Health check",
-    responses={503: {"description": "A required dependency is unavailable"}},
+    # The one failure that is not an ErrorResponse: a 503 still reports every
+    # component, so a probe can see which dependency is down.
+    responses={
+        503: {"model": HealthResponse, "description": "A required dependency is unavailable"}
+    },
 )
 async def health(
     settings: SettingsDep,

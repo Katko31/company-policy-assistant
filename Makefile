@@ -197,6 +197,9 @@ check-migrations:  ## Upgrade, downgrade to base, upgrade again, on a throwaway 
 # event_stream "not_configured", which proves nothing about Kinesis.
 # Takes port 8000: stop `make dev` first.
 SMOKE_URL ?= http://127.0.0.1:8000/health
+# The image must also serve the frontend: the API starts without a build (it
+# logs a warning), so only a request for the page proves the build is there.
+SMOKE_PAGE_URL ?= http://127.0.0.1:8000/
 SMOKE_ATTEMPTS ?= 60
 SMOKE_COMPONENTS := database event_stream
 
@@ -204,11 +207,14 @@ smoke: require-env  ## Build the image, start the full stack, require /health al
 	docker compose --profile full up -d --build localstack app
 	@$(MAKE) --no-print-directory smoke-check
 
-smoke-check:  ## Poll /health until database and event_stream are both ok (bounded)
+smoke-check:  ## Poll /health until database and event_stream are ok (bounded), then require the page
 	@for i in $$(seq 1 $(SMOKE_ATTEMPTS)); do \
 		body=$$(curl -fsS --max-time 5 "$(SMOKE_URL)" 2>/dev/null) \
 			&& echo "$$body" | python3 -I -c 'import json, sys; c = json.load(sys.stdin)["components"]; sys.exit(0 if all(c.get(n) == "ok" for n in sys.argv[1:]) else 1)' $(SMOKE_COMPONENTS) \
-			&& { echo "smoke: $$body"; exit 0; }; \
+			&& { echo "smoke: $$body"; ok=1; break; }; \
 		sleep 2; \
 	done; \
-	echo "smoke: $(SMOKE_URL) never reported $(SMOKE_COMPONENTS) ok (last: $$body)"; exit 1
+	[ -n "$$ok" ] || { echo "smoke: $(SMOKE_URL) never reported $(SMOKE_COMPONENTS) ok (last: $$body)"; exit 1; }; \
+	curl -fsS --max-time 5 "$(SMOKE_PAGE_URL)" | grep -q '<div id="root"></div>' \
+		|| { echo "smoke: $(SMOKE_PAGE_URL) did not serve the frontend page"; exit 1; }; \
+	echo "smoke: $(SMOKE_PAGE_URL) serves the frontend"

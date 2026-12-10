@@ -528,8 +528,9 @@ every non-secret setting has a sensible default.
 ## Where this differs from the original plan
 
 Before the first line of code I wrote my own specification for this project
-(`description.odt`): the architecture, the endpoints, the test
-list and the constraints. Some choices changed along the way, on purpose:
+([`docs/specification.md`](docs/specification.md)): the architecture, the
+endpoints, the test list and the constraints. Some choices changed along the
+way, on purpose:
 
 | Specification | Here | Why |
 |---|---|---|

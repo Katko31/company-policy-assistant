@@ -145,11 +145,22 @@ check: lint typecheck lint-imports test  ## Full check: style, types, boundaries
 check-all: lint typecheck lint-imports  ## Full check; integration tests must run, not skip
 	uv run pytest --require-db --require-localstack
 
-# Destructive: drops every table, then rebuilds the schema. Catches a broken
-# downgrade() before anyone needs it to roll back. Restore samples: make seed.
-check-migrations:  ## Downgrade to base and upgrade to head again (DROPS ALL DATA)
-	uv run alembic downgrade base
-	uv run alembic upgrade head
+# Catches a broken downgrade() before anyone needs it to roll back. Runs on a
+# throwaway database created inside the local container and dropped afterwards,
+# never on the configured one: a round trip through `downgrade base` deletes
+# every table, and .env may point anywhere. Host and database are forced from
+# the environment, which pydantic-settings prefers to .env; the credentials
+# stay those of .env, which Compose gave the container.
+MIGRATION_CHECK_DB := policy_migration_check
+
+check-migrations:  ## Upgrade, downgrade to base, upgrade again, on a throwaway database
+	@docker exec policy-postgres sh -c 'dropdb -U "$$POSTGRES_USER" --if-exists $(MIGRATION_CHECK_DB) && createdb -U "$$POSTGRES_USER" $(MIGRATION_CHECK_DB)'
+	@trap 'docker exec policy-postgres sh -c "dropdb -U \"\$$POSTGRES_USER\" --if-exists $(MIGRATION_CHECK_DB)"' EXIT; \
+	export POSTGRES_HOST=127.0.0.1 POSTGRES_DB=$(MIGRATION_CHECK_DB); \
+	uv run alembic upgrade head \
+		&& uv run alembic downgrade base \
+		&& uv run alembic upgrade head \
+		&& echo "check-migrations: head -> base -> head passed on $(MIGRATION_CHECK_DB)"
 
 # Builds the image and starts the `full` profile, then waits for /health to
 # report every component ok -- database and event stream reached from inside

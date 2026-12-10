@@ -34,3 +34,8 @@ celerybeat-schedule*
 .vscode/
 *.swp
 .DS_Store
+
+# --- Frontend ---
+node_modules/
+frontend/playwright-report/
+frontend/test-results/

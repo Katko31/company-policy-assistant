@@ -1,6 +1,7 @@
 .DEFAULT_GOAL := help
 .PHONY: help install hooks dev worker worker-status beat sweep consumer seed lint lint-imports format typecheck test test-integration check check-all check-provider check-migrations smoke smoke-check env require-env \
-        up up-all up-obs down logs psql dashboard migrate migrate-down migration reset-db
+        up up-all up-obs down logs psql dashboard migrate migrate-down migration reset-db \
+        api-types fe-install fe-dev fe-check fe-format
 
 help:  ## Show available commands
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -114,6 +115,10 @@ seed:  ## Upload sample_data/ through the API and wait until searchable (needs d
 dashboard:  ## Regenerate the Grafana dashboard JSON from scripts/build_dashboard.py
 	uv run python -m scripts.build_dashboard
 
+api-types:  ## Regenerate frontend/openapi.json and the TypeScript API types from the application
+	uv run python -m scripts.export_openapi
+	cd frontend && npm run --silent api-types
+
 check-provider:  ## Verify the LLM provider with one real embedding and chat call (billed, under a cent; never prints the key)
 	uv run python -m scripts.check_provider
 
@@ -144,6 +149,22 @@ check: lint typecheck lint-imports test  ## Full check: style, types, boundaries
 
 check-all: lint typecheck lint-imports  ## Full check; integration tests must run, not skip
 	uv run pytest --require-db --require-localstack
+
+# --- Frontend (frontend/, Node from frontend/.nvmrc) ---
+# npm ci installs exactly what package-lock.json records and fails if the lock
+# and package.json disagree; npm install would quietly update the lock.
+
+fe-install:  ## Install the frontend dependencies exactly as locked
+	cd frontend && npm ci --no-fund --no-audit
+
+fe-dev:  ## Run the frontend dev server on :5173, proxying the API to :8000 (needs make dev)
+	cd frontend && npm run dev
+
+fe-check:  ## Frontend: ESLint, Prettier, TypeScript, generated API types up to date, build
+	cd frontend && npm run --silent check
+
+fe-format:  ## Format the frontend code
+	cd frontend && npm run --silent format
 
 # Catches a broken downgrade() before anyone needs it to roll back. Runs on a
 # throwaway database created inside the local container and dropped afterwards,

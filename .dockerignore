@@ -25,3 +25,6 @@ tests/
 *.md
 !README.md
 description.odt
+
+node_modules/
+frontend/dist/

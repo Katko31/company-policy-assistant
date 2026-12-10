@@ -5,6 +5,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.db.models import DocumentStatus
+
 
 class UploadAcceptedResponse(BaseModel):
     """Acknowledgement that an upload was accepted for processing.
@@ -16,7 +18,7 @@ class UploadAcceptedResponse(BaseModel):
 
     document_id: uuid.UUID = Field(description="Identifier to poll for progress")
     filename: str
-    status: str = Field(description="Always 'pending' at this point")
+    status: DocumentStatus = Field(description="Always 'pending' at this point")
     status_url: str = Field(description="Where to poll for the outcome")
 
 
@@ -25,7 +27,7 @@ class DocumentStatusResponse(BaseModel):
 
     document_id: uuid.UUID
     filename: str
-    status: str = Field(description="pending, processing, ready or failed")
+    status: DocumentStatus
     chunk_count: int = Field(description="Indexed passages; 0 until processing completes")
     created_at: datetime
     failure_reason: str | None = Field(
@@ -42,7 +44,7 @@ class DocumentSummary(BaseModel):
     id: uuid.UUID
     filename: str
     content_type: str
-    status: str
+    status: DocumentStatus
     chunk_count: int
     created_at: datetime
 

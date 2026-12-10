@@ -1,0 +1,928 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Company Policy Assistant",
+    "description": "RAG service over company policies: upload documents, retrieve relevant passages, and answer questions with source citations.",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Health check",
+        "description": "Report the state of the application and its dependencies.",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A required dependency is unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/documents/upload": {
+      "post": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "Upload a policy document for processing",
+        "description": "Accept a document and queue it for indexing.\n\nReturns `202 Accepted`, not `201`: the document exists but is not yet\nsearchable. Extraction and embedding happen in a worker, because embedding a\nlarge document takes long enough that holding an HTTP connection open for it\nis the wrong shape -- it ties up a request worker, and any proxy timeout in\nbetween turns a working upload into an error.\n\nPoll `GET /api/v1/documents/{id}` for the outcome.",
+        "operationId": "upload_document_api_v1_documents_upload_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_document_api_v1_documents_upload_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadAcceptedResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The file is empty, too large, or of an unsupported type"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/documents/{document_id}": {
+      "get": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "Check the processing status of a document",
+        "description": "Report where a document is in the ingestion pipeline.\n\n`failure_reason` is populated only for failed documents, and carries the\ndomain-level message -- never a vendor error, which could leak an endpoint\nor part of a key.",
+        "operationId": "get_document_api_v1_documents__document_id__get",
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentStatusResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such document"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/documents": {
+      "get": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "List uploaded documents",
+        "description": "Return uploaded documents, newest first.",
+        "operationId": "list_documents_api_v1_documents_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/chat": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Ask a question about company policy",
+        "description": "Answer a policy question from the indexed documents.\n\nReturns 200 with `sufficient_context: false` when the documents do not cover\nthe question. That is a successful outcome, not an error: the service\ncorrectly established it cannot answer, which is exactly the behaviour\nwanted from a policy assistant.",
+        "operationId": "chat_api_v1_chat_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The question was rejected by the input guardrails"
+          },
+          "502": {
+            "description": "The language model is unavailable"
+          },
+          "504": {
+            "description": "The language model did not respond in time"
+          }
+        }
+      }
+    },
+    "/api/v1/analytics/summary": {
+      "get": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "Summarise chat requests over a window of days",
+        "description": "Counts, success rate, latency, tokens, retries, 429s and empty retrieval.\n\nEvents reach the dataset when the consumer flushes a batch, so the most\nrecent requests may be missing for a few seconds.",
+        "operationId": "summary_api_v1_analytics_summary_get",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "First UTC day, inclusive. Default: 6 days before 'to'",
+              "title": "From"
+            },
+            "description": "First UTC day, inclusive. Default: 6 days before 'to'"
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Last UTC day, inclusive. Default: today",
+              "title": "To"
+            },
+            "description": "Last UTC day, inclusive. Default: today"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsSummaryResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The window is inverted or longer than 90 days"
+          },
+          "503": {
+            "description": "The event dataset could not be read"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AnalyticsSummaryResponse": {
+        "properties": {
+          "window": {
+            "$ref": "#/components/schemas/AnalyticsWindow"
+          },
+          "total_requests": {
+            "type": "integer",
+            "title": "Total Requests"
+          },
+          "by_status": {
+            "$ref": "#/components/schemas/StatusCounts"
+          },
+          "requests_by_model": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Requests By Model",
+            "description": "Requests by chat model, all statuses; sums to total_requests"
+          },
+          "success_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Rate",
+            "description": "success / (success + error). Guardrail rejections are excluded: a refused injection is the system working, not failing."
+          },
+          "rejection_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rejection Rate",
+            "description": "rejected / total_requests"
+          },
+          "errors_by_code": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Errors By Code",
+            "description": "Failed requests by stable error code"
+          },
+          "latency": {
+            "$ref": "#/components/schemas/LatencyStats",
+            "description": "Time the chat service spent on a request, from receiving the question through the commit or rollback of its history write. Successful requests only: a rejection returns in microseconds and a failure stops wherever it broke, so mixing them in would make a struggling service look faster"
+          },
+          "llm_latency": {
+            "$ref": "#/components/schemas/LatencyStats",
+            "description": "Duration of the chat-model call, over successful requests that called the model. Requests whose retrieval came back empty never reach it"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/TokenTotals"
+          },
+          "retries": {
+            "$ref": "#/components/schemas/RetryStats"
+          },
+          "rate_limits": {
+            "$ref": "#/components/schemas/RateLimitStats"
+          },
+          "empty_retrieval_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Empty Retrieval Rate",
+            "description": "Successful requests where no passage passed the similarity threshold, as a fraction of successful requests"
+          }
+        },
+        "type": "object",
+        "required": [
+          "window",
+          "total_requests",
+          "by_status",
+          "requests_by_model",
+          "success_rate",
+          "rejection_rate",
+          "errors_by_code",
+          "latency",
+          "llm_latency",
+          "tokens",
+          "retries",
+          "rate_limits",
+          "empty_retrieval_rate"
+        ],
+        "title": "AnalyticsSummaryResponse",
+        "description": "Aggregate view of chat requests over a window of days."
+      },
+      "AnalyticsWindow": {
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date",
+            "title": "From",
+            "description": "First day"
+          },
+          "to": {
+            "type": "string",
+            "format": "date",
+            "title": "To",
+            "description": "Last day"
+          }
+        },
+        "type": "object",
+        "required": [
+          "from",
+          "to"
+        ],
+        "title": "AnalyticsWindow",
+        "description": "The days the summary covers, as UTC dates, both ends inclusive."
+      },
+      "Body_upload_document_api_v1_documents_upload_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "description": "PDF, TXT or CSV policy document"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_document_api_v1_documents_upload_post"
+      },
+      "ChatRequest": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 10000,
+            "minLength": 1,
+            "title": "Question",
+            "description": "The question to answer.",
+            "examples": [
+              "Can I book a €240 hotel in Paris?"
+            ]
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id",
+            "description": "Groups related questions. A new id is generated when omitted."
+          }
+        },
+        "type": "object",
+        "required": [
+          "question"
+        ],
+        "title": "ChatRequest",
+        "description": "A question about company policy."
+      },
+      "ChatResponse": {
+        "properties": {
+          "answer": {
+            "type": "string",
+            "title": "Answer"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/Source"
+            },
+            "type": "array",
+            "title": "Sources",
+            "description": "Passages supporting the answer. Empty when the policy documents did not contain enough information."
+          },
+          "conversation_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Conversation Id"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Request Id",
+            "description": "Identifies this request in logs and analytics"
+          },
+          "sufficient_context": {
+            "type": "boolean",
+            "title": "Sufficient Context",
+            "description": "False when the answer could not be grounded in the documents"
+          }
+        },
+        "type": "object",
+        "required": [
+          "answer",
+          "conversation_id",
+          "request_id",
+          "sufficient_context"
+        ],
+        "title": "ChatResponse",
+        "description": "An answer with its sources."
+      },
+      "ComponentStatus": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "degraded",
+          "unavailable",
+          "not_configured"
+        ],
+        "title": "ComponentStatus",
+        "description": "State of a single dependency."
+      },
+      "DocumentListResponse": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentSummary"
+            },
+            "type": "array",
+            "title": "Documents"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "documents"
+        ],
+        "title": "DocumentListResponse",
+        "description": "A page of documents."
+      },
+      "DocumentStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "processing",
+          "ready",
+          "failed"
+        ],
+        "title": "DocumentStatus",
+        "description": "Ingestion state of a document.\n\nEvery state here is reachable, and each arrived with the code that produces\nit. While ingestion was synchronous the enum was narrowed to READY alone:\nthe row was written only after the work succeeded, so PENDING and PROCESSING\ncould not occur, and FAILED was worse than absent -- the API recorded it\ninside the request transaction, which was rolled back when the error\npropagated, so the row never survived. An unreachable state invites\n`if status == FAILED` checks that can never fire.\n\nThe Celery worker changes both facts. It owns its own transaction, so a\nfailure is committed independently of whatever request queued the work."
+      },
+      "DocumentStatusResponse": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "filename": {
+            "type": "string",
+            "title": "Filename"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DocumentStatus"
+          },
+          "chunk_count": {
+            "type": "integer",
+            "title": "Chunk Count",
+            "description": "Indexed passages; 0 until processing completes"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason",
+            "description": "Why processing failed. Present only for failed documents."
+          }
+        },
+        "type": "object",
+        "required": [
+          "document_id",
+          "filename",
+          "status",
+          "chunk_count",
+          "created_at"
+        ],
+        "title": "DocumentStatusResponse",
+        "description": "Where a document is in the ingestion pipeline."
+      },
+      "DocumentSummary": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "filename": {
+            "type": "string",
+            "title": "Filename"
+          },
+          "content_type": {
+            "type": "string",
+            "title": "Content Type"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DocumentStatus"
+          },
+          "chunk_count": {
+            "type": "integer",
+            "title": "Chunk Count"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "filename",
+          "content_type",
+          "status",
+          "chunk_count",
+          "created_at"
+        ],
+        "title": "DocumentSummary",
+        "description": "A document as listed to the client."
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "HealthResponse": {
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ComponentStatus",
+            "description": "Overall application state"
+          },
+          "app_name": {
+            "type": "string",
+            "title": "App Name"
+          },
+          "environment": {
+            "type": "string",
+            "title": "Environment"
+          },
+          "components": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ComponentStatus"
+            },
+            "type": "object",
+            "title": "Components",
+            "description": "State of dependencies: database, event stream, and so on."
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "app_name",
+          "environment"
+        ],
+        "title": "HealthResponse",
+        "description": "Response of the /health endpoint.\n\nDeliberately carries no connection strings, hostnames, or external service\nversions: /health is usually reachable without authentication and must not\ndouble as a guide to the infrastructure."
+      },
+      "LatencyStats": {
+        "properties": {
+          "avg_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Ms",
+            "description": "Mean; null when no request qualified"
+          },
+          "p95_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P95 Ms",
+            "description": "95th percentile by nearest rank: the value at position ceil(0.95 * n) of the sorted sample, always an observed latency. Null when no request qualified"
+          }
+        },
+        "type": "object",
+        "required": [
+          "avg_ms",
+          "p95_ms"
+        ],
+        "title": "LatencyStats",
+        "description": "A latency distribution, in milliseconds; which requests it covers is\nstated on the field that holds it."
+      },
+      "RateLimitStats": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "429 responses across all requests"
+          },
+          "requests_with_rate_limits": {
+            "type": "integer",
+            "title": "Requests With Rate Limits",
+            "description": "Requests that saw at least one"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "requests_with_rate_limits"
+        ],
+        "title": "RateLimitStats",
+        "description": "HTTP 429 responses from the provider, including those a retry absorbed."
+      },
+      "RetryStats": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "Retries across all requests"
+          },
+          "requests_with_retries": {
+            "type": "integer",
+            "title": "Requests With Retries",
+            "description": "Requests that needed at least one"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "requests_with_retries"
+        ],
+        "title": "RetryStats",
+        "description": "Retries of model calls."
+      },
+      "Source": {
+        "properties": {
+          "document": {
+            "type": "string",
+            "title": "Document",
+            "description": "File the passage came from"
+          },
+          "chunk_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Chunk Id",
+            "description": "Stable identifier of the passage, usable across requests"
+          },
+          "context_ref": {
+            "type": "string",
+            "title": "Context Ref",
+            "description": "Label the model cited within this request, such as 'chunk-1'. Positional and not stable between requests; use chunk_id to refer to the passage itself."
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page",
+            "description": "Page, when the format has pages"
+          },
+          "similarity": {
+            "type": "number",
+            "title": "Similarity",
+            "description": "Cosine similarity to the question"
+          }
+        },
+        "type": "object",
+        "required": [
+          "document",
+          "chunk_id",
+          "context_ref",
+          "similarity"
+        ],
+        "title": "Source",
+        "description": "A passage the answer relies on."
+      },
+      "StatusCounts": {
+        "properties": {
+          "success": {
+            "type": "integer",
+            "title": "Success",
+            "description": "Answered, including 'the documents do not cover this'"
+          },
+          "rejected": {
+            "type": "integer",
+            "title": "Rejected",
+            "description": "Refused by the input guardrails"
+          },
+          "error": {
+            "type": "integer",
+            "title": "Error",
+            "description": "Failed: model, vector store or internal error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "rejected",
+          "error"
+        ],
+        "title": "StatusCounts",
+        "description": "Requests by how they ended."
+      },
+      "TokenTotals": {
+        "properties": {
+          "input": {
+            "type": "integer",
+            "title": "Input"
+          },
+          "output": {
+            "type": "integer",
+            "title": "Output"
+          }
+        },
+        "type": "object",
+        "required": [
+          "input",
+          "output"
+        ],
+        "title": "TokenTotals",
+        "description": "Tokens billed by the chat model."
+      },
+      "UploadAcceptedResponse": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id",
+            "description": "Identifier to poll for progress"
+          },
+          "filename": {
+            "type": "string",
+            "title": "Filename"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DocumentStatus",
+            "description": "Always 'pending' at this point"
+          },
+          "status_url": {
+            "type": "string",
+            "title": "Status Url",
+            "description": "Where to poll for the outcome"
+          }
+        },
+        "type": "object",
+        "required": [
+          "document_id",
+          "filename",
+          "status",
+          "status_url"
+        ],
+        "title": "UploadAcceptedResponse",
+        "description": "Acknowledgement that an upload was accepted for processing.\n\nDeliberately carries no chunk count: nothing has been extracted yet. Naming\nthe polling URL saves the client from constructing it and makes the\nasynchronous contract obvious from the response alone."
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    }
+  }
+}

@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install hooks dev worker worker-status beat sweep consumer seed lint lint-imports format typecheck test test-integration check check-all check-provider check-migrations smoke env require-env \
+.PHONY: help install hooks dev worker worker-status beat sweep consumer seed lint lint-imports format typecheck test test-integration check check-all check-provider check-migrations smoke smoke-check env require-env \
         up up-all up-obs down logs psql dashboard migrate migrate-down migration reset-db
 
 help:  ## Show available commands
@@ -162,18 +162,25 @@ check-migrations:  ## Upgrade, downgrade to base, upgrade again, on a throwaway 
 		&& uv run alembic upgrade head \
 		&& echo "check-migrations: head -> base -> head passed on $(MIGRATION_CHECK_DB)"
 
-# Builds the image and starts the `full` profile, then waits for /health to
-# report every component ok -- database and event stream reached from inside
-# the compose network, through the image that would be shipped. Bounded, so a
-# broken image fails instead of hanging. Takes port 8000: stop `make dev` first.
-SMOKE_URL := http://127.0.0.1:8000/health
+# Builds the image and starts the `full` profile, then checks /health: every
+# component must be ok, the database and the event stream reached from inside
+# the compose network through the image that would be shipped. A top-level
+# "ok" is not enough -- with EVENT_PUBLISHER=none it is reported next to
+# event_stream "not_configured", which proves nothing about Kinesis.
+# Takes port 8000: stop `make dev` first.
+SMOKE_URL ?= http://127.0.0.1:8000/health
+SMOKE_ATTEMPTS ?= 60
+SMOKE_COMPONENTS := database event_stream
 
-smoke: require-env  ## Build the image, start the full stack, check /health
+smoke: require-env  ## Build the image, start the full stack, require /health all ok
 	docker compose --profile full up -d --build localstack app
-	@for i in $$(seq 1 60); do \
-		body=$$(curl -fsS "$(SMOKE_URL)" 2>/dev/null) \
-			&& echo "$$body" | grep -q '"status":"ok"' \
+	@$(MAKE) --no-print-directory smoke-check
+
+smoke-check:  ## Poll /health until database and event_stream are both ok (bounded)
+	@for i in $$(seq 1 $(SMOKE_ATTEMPTS)); do \
+		body=$$(curl -fsS --max-time 5 "$(SMOKE_URL)" 2>/dev/null) \
+			&& echo "$$body" | python3 -I -c 'import json, sys; c = json.load(sys.stdin)["components"]; sys.exit(0 if all(c.get(n) == "ok" for n in sys.argv[1:]) else 1)' $(SMOKE_COMPONENTS) \
 			&& { echo "smoke: $$body"; exit 0; }; \
 		sleep 2; \
 	done; \
-	echo "smoke: $(SMOKE_URL) never reported ok (last: $$body)"; exit 1
+	echo "smoke: $(SMOKE_URL) never reported $(SMOKE_COMPONENTS) ok (last: $$body)"; exit 1

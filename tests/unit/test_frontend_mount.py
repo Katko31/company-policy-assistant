@@ -6,7 +6,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.api.frontend import mount_frontend
+from app.api.frontend import ASSET_HEADERS, PAGE_HEADERS, mount_frontend
 from app.core.exceptions import register_exception_handlers
 
 PAGE = "<!doctype html><div id=root></div>"
@@ -87,3 +87,28 @@ def test_a_missing_build_mounts_nothing_and_says_so(
     response = TestClient(app).get("/")
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
+
+
+def test_the_page_carries_the_security_headers(build: Path) -> None:
+    app, _ = _app(build)
+
+    page = TestClient(app).get("/")
+
+    for name, value in PAGE_HEADERS.items():
+        assert page.headers[name] == value
+    policy = page.headers["content-security-policy"]
+    assert "'unsafe-inline'" not in policy
+    assert "frame-ancestors 'none'" in policy
+
+
+def test_hashed_assets_are_cached_and_missing_ones_are_not(build: Path) -> None:
+    app, _ = _app(build)
+    client = TestClient(app)
+
+    asset = client.get("/assets/app.js")
+    missing = client.get("/assets/nothing.js")
+
+    for name, value in ASSET_HEADERS.items():
+        assert asset.headers[name] == value
+    assert missing.status_code == 404
+    assert "immutable" not in missing.headers.get("cache-control", "")

@@ -157,5 +157,16 @@ async def list_documents(
 
     return DocumentListResponse(
         total=total,
-        documents=[DocumentSummary.model_validate(document) for document in documents],
+        documents=[
+            DocumentSummary(
+                id=document.id,
+                filename=document.filename,
+                content_type=document.content_type,
+                status=document.status,
+                chunk_count=document.chunk_count,
+                created_at=document.created_at,
+                failure_reason=document.doc_metadata.get("failure_reason"),
+            )
+            for document in documents
+        ],
     )

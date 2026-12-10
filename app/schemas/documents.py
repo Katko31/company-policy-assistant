@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 from app.db.models import DocumentStatus
 
@@ -37,9 +37,11 @@ class DocumentStatusResponse(BaseModel):
 
 
 class DocumentSummary(BaseModel):
-    """A document as listed to the client."""
+    """A document as listed to the client.
 
-    model_config = ConfigDict(from_attributes=True)
+    Carries `failure_reason` like the single-document response, so a list can
+    say why a document failed without one more request per failed row.
+    """
 
     id: uuid.UUID
     filename: str
@@ -47,6 +49,10 @@ class DocumentSummary(BaseModel):
     status: DocumentStatus
     chunk_count: int
     created_at: datetime
+    failure_reason: str | None = Field(
+        default=None,
+        description="Why processing failed. Present only for failed documents.",
+    )
 
 
 class DocumentListResponse(BaseModel):

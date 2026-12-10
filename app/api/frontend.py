@@ -18,12 +18,57 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.responses import Response
+from starlette.types import Scope
 
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
 FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+
+# The page loads only its own bundle and talks only to its own origin. Vite's
+# production build has no inline script or style, so nothing needs
+# 'unsafe-inline'; if an answer ever were rendered as markup, injected script
+# still could not run or send data elsewhere. frame-ancestors forbids framing
+# (clickjacking); base-uri and form-action close the remaining redirections.
+CONTENT_SECURITY_POLICY = "; ".join(
+    [
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self'",
+        "img-src 'self' data:",
+        "connect-src 'self'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+    ]
+)
+
+PAGE_HEADERS = {
+    "Content-Security-Policy": CONTENT_SECURITY_POLICY,
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    # Revalidated on every load, so a new release is picked up at once; the
+    # bundle it names has a new hashed file name.
+    "Cache-Control": "no-cache",
+}
+
+# Vite puts a content hash in every asset name: a changed file is a new URL,
+# so an asset can be cached for good.
+ASSET_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "public, max-age=31536000, immutable",
+}
+
+
+class _Assets(StaticFiles):
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code == 200:
+            response.headers.update(ASSET_HEADERS)
+        return response
 
 
 def mount_frontend(app: FastAPI, directory: Path = FRONTEND_DIST) -> bool:
@@ -44,8 +89,8 @@ def mount_frontend(app: FastAPI, directory: Path = FRONTEND_DIST) -> bool:
         return False
 
     async def page() -> FileResponse:
-        return FileResponse(index)
+        return FileResponse(index, headers=PAGE_HEADERS)
 
     app.add_api_route("/", page, methods=["GET"], include_in_schema=False)
-    app.mount("/assets", StaticFiles(directory=assets), name="frontend-assets")
+    app.mount("/assets", _Assets(directory=assets), name="frontend-assets")
     return True

@@ -769,6 +769,18 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason",
+            "description": "Why processing failed. Present only for failed documents."
           }
         },
         "type": "object",
@@ -781,7 +793,7 @@
           "created_at"
         ],
         "title": "DocumentSummary",
-        "description": "A document as listed to the client."
+        "description": "A document as listed to the client.\n\nCarries `failure_reason` like the single-document response, so a list can\nsay why a document failed without one more request per failed row."
       },
       "ErrorDetail": {
         "properties": {

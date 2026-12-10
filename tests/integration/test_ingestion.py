@@ -202,6 +202,11 @@ async def test_failure_is_recorded_and_survives(client: TestClient) -> None:
     assert failed["failure_reason"]
     assert "usable rows" in failed["failure_reason"]
 
+    listed = client.get("/api/v1/documents").json()["documents"]
+    assert [row["failure_reason"] for row in listed if row["id"] == document_id] == [
+        failed["failure_reason"]
+    ]
+
 
 async def test_csv_rows_are_deduplicated(client: TestClient) -> None:
     """Four data rows with one repeat produce three chunks."""

@@ -331,6 +331,9 @@ export interface components {
         /**
          * DocumentSummary
          * @description A document as listed to the client.
+         *
+         *     Carries `failure_reason` like the single-document response, so a list can
+         *     say why a document failed without one more request per failed row.
          */
         DocumentSummary: {
             /**
@@ -350,6 +353,11 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /**
+             * Failure Reason
+             * @description Why processing failed. Present only for failed documents.
+             */
+            failure_reason?: string | null;
         };
         /**
          * ErrorDetail

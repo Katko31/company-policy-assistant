@@ -7,6 +7,7 @@ type Schemas = components["schemas"];
 
 export type DocumentStatus = Schemas["DocumentStatus"];
 export type DocumentSummary = Schemas["DocumentSummary"];
+export type DocumentListResponse = Schemas["DocumentListResponse"];
 export type DocumentStatusResponse = Schemas["DocumentStatusResponse"];
 export type UploadAcceptedResponse = Schemas["UploadAcceptedResponse"];
 export type ChatRequest = Schemas["ChatRequest"];

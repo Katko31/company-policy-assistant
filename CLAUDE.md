@@ -105,6 +105,7 @@ once, kept here so they are never out of view.
 | Mechanism | What it does | Where |
 |---|---|---|
 | Git pre-commit hook | Runs `make check`; for commits touching code, starts infrastructure (`make up`) and runs `make check-all` so integration and LocalStack tests run for real. Without Docker a code commit is refused. | `.githooks/pre-commit`, activated by `make hooks` |
+| Git pre-push hook | Refuses a push to `main` (and its deletion): `main` changes only through a PR. Stands in for a GitHub ruleset, which the free plan does not enforce on a private repository; the ruleset exists and takes over on a plan change. | `.githooks/pre-push`, activated by `make hooks` |
 | Claude `PreToolUse` hook | Blocks `git commit` when `core.hooksPath` is unset. | `.claude/settings.json` |
 | Claude `PostToolUse` hook | Runs `ruff format` and `ruff check --fix` on edited `.py` files. | `.claude/settings.json` |
 | import-linter | Layer rules as three `forbidden` contracts. | `pyproject.toml` |

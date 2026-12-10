@@ -28,15 +28,17 @@ if (STACK && !STACK_URL) {
 // to its own, or a second run (`make e2e` twice at once, or the UI suite
 // meanwhile) deletes the traces the first is still writing. `make e2e` names
 // it after its Compose project; everything stays under test-results/.
-const OUTPUT_DIR = process.env.E2E_OUTPUT_DIR ?? (STACK ? "test-results/stack" : "test-results/ui");
+// Traces and the HTML report are siblings inside it: a report inside the
+// output directory would be emptied with it (Playwright refuses that layout).
+const RUN_DIR = process.env.E2E_OUTPUT_DIR ?? (STACK ? "test-results/stack" : "test-results/ui");
 
 export default defineConfig({
-  outputDir: OUTPUT_DIR,
+  outputDir: `${RUN_DIR}/artifacts`,
   forbidOnly: CI,
   retries: 0,
   fullyParallel: true,
   reporter: CI
-    ? [["list"], ["html", { open: "never", outputFolder: `${OUTPUT_DIR}/report` }]]
+    ? [["list"], ["html", { open: "never", outputFolder: `${RUN_DIR}/report` }]]
     : [["list"]],
   use: {
     ...devices["Desktop Chrome"],

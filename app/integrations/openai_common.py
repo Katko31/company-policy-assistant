@@ -5,7 +5,7 @@ its adapter lazily, and an embeddings import that dragged in the chat module
 would quietly undo that isolation.
 """
 
-from openai import AsyncOpenAI, Timeout
+from openai import AsyncOpenAI, DefaultAsyncHttpxClient, Timeout
 
 from app.core.config import Settings
 
@@ -30,7 +30,12 @@ def build_timeout(settings: Settings) -> Timeout:
     )
 
 
-def build_client(settings: Settings, api_key: str) -> AsyncOpenAI:
+def build_client(
+    settings: Settings,
+    api_key: str,
+    *,
+    http_client: DefaultAsyncHttpxClient | None = None,
+) -> AsyncOpenAI:
     """The SDK client both adapters use.
 
     The key and endpoint are passed explicitly. Left as None, the SDK falls back
@@ -41,10 +46,16 @@ def build_client(settings: Settings, api_key: str) -> AsyncOpenAI:
     `max_retries=0` is deliberate: retries are owned by the adapters, and the
     SDK's own would nest inside them, multiplying attempts while hiding the real
     count from telemetry.
+
+    `http_client` exists for tests: a client on an `httpx.MockTransport` runs
+    the real SDK -- request building, response parsing, status-to-exception
+    mapping -- with no network. Production passes nothing and gets the SDK's
+    own pooled client.
     """
     return AsyncOpenAI(
         api_key=api_key,
         base_url=OPENAI_BASE_URL,
         timeout=build_timeout(settings),
         max_retries=0,
+        http_client=http_client,
     )

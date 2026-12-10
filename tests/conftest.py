@@ -22,6 +22,10 @@ analytics dataset -- the same reason tests never call the real LLM provider.
 The variable is forced here, before any Settings object is built; the
 LocalStack tests construct their own publisher against a throwaway stream.
 
+Staged uploads go to a temporary directory for the same reason. Tests stage
+files and delete what they staged; pointed at the real UPLOAD_STORAGE_PATH,
+that cleanup would also delete the pending uploads of a running `make dev`.
+
 Telemetry is forced off for the same reason: OTEL_ENABLED=true in .env would
 install process-wide exporters on the first app the tests build, ship test
 traffic to the Collector, and leave httpx and SQLAlchemy patched for every
@@ -29,7 +33,9 @@ test after it. Telemetry tests install in-memory providers of their own.
 """
 
 import os
+import shutil
 import socket
+import tempfile
 from typing import Any
 from urllib.parse import urlparse
 
@@ -45,6 +51,8 @@ from app.core.config import Settings
 
 os.environ["EVENT_PUBLISHER"] = "none"
 os.environ["OTEL_ENABLED"] = "false"
+TEST_UPLOAD_DIRECTORY = tempfile.mkdtemp(prefix="policy-test-uploads-")
+os.environ["UPLOAD_STORAGE_PATH"] = TEST_UPLOAD_DIRECTORY
 
 _DB_PROBE_TIMEOUT_SECONDS = 1.0
 _LOCALSTACK_DEFAULT_URL = "http://localhost:4566"
@@ -211,3 +219,8 @@ def recorded_metrics(monkeypatch: pytest.MonkeyPatch) -> RecordedMetrics:
         metrics, "_instruments", metrics.Instruments.from_meter(provider.get_meter("test"))
     )
     return RecordedMetrics(reader, provider)
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """Remove the temporary upload directory."""
+    shutil.rmtree(TEST_UPLOAD_DIRECTORY, ignore_errors=True)

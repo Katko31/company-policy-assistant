@@ -17,18 +17,21 @@ specification: `description.odt`; the step list below is the plan.
 
 ## Where things stand
 
-Steps 1–8 done and verified against real infrastructure; **step 9 is next**.
-Step 8 is committed (`1720126`, **not pushed**) after four Codex audit
-rounds; the fourth round's two fixes (propagation, exemplars) have not been
-re-audited. The Compose `full` and `observability` profiles were run end to
-end together (`make up-all`). Verification records and the incidents behind
-the rules: `docs/history.md`.
+All nine steps are done, audited by Codex, committed and pushed to
+`origin/main`. Verification records and the incidents behind the rules:
+`docs/history.md`.
 
-- **Step 9 starts by re-reading `description.odt`**: much of its list already
-  exists (integration tests for ingestion, chat, recovery, LocalStack
-  publishing; `test_compose.py`). Find the gaps rather than rewrite.
-- `docs/architecture.png` is untracked and unreferenced; it predates step 8.
-  Ask before committing or deleting it.
+- Step 9 closed the gaps against `description.odt`: chat through the real
+  OpenAI adapters over `httpx.MockTransport` (`test_chat_provider.py`), the
+  `/chat` → Kinesis → consumer → `/analytics/summary` path
+  (`test_analytics_e2e.py`), test uploads in a temporary directory, a database
+  wipe after the last integration test, and the final README. Two audit rounds;
+  every finding was fixed.
+- The step 8 audit's fourth-round fixes (propagation, exemplars) were never
+  re-audited on their own.
+- **Next: the LangChain work, in a new branch, not `main`.** The user leads it;
+  read `docs/interview/refactoring-plan.ru.md` (local only, git-excluded) first,
+  and do not create the branch until asked.
 
 - Integration tests wipe `documents`, `conversations` and staged uploads. Run
   `make seed` (with `make dev` and `make worker` up) before trying a question.
@@ -180,9 +183,7 @@ Each step is a separate session and leaves the app working and verifiable.
 - [x] 6 — Kinesis events (producer, LocalStack, consumer, Parquet)
 - [x] 7 — Polars analytics (`GET /api/v1/analytics/summary`)
 - [x] 8 — Observability (OpenTelemetry, Collector, Tempo, Prometheus, Grafana)
-- [ ] **9 — Integration tests and documentation (next).** End-to-end ingestion,
-  pgvector retrieval, full chat with a mocked LLM, LocalStack publishing,
-  analytics endpoint, final README.
+- [x] 9 — Integration tests and documentation
 
 ## Decisions made
 

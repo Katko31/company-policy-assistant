@@ -20,6 +20,7 @@ from openai import (
     APIStatusError,
     APITimeoutError,
     AuthenticationError,
+    DefaultAsyncHttpxClient,
     PermissionDeniedError,
     RateLimitError,
     omit,
@@ -55,7 +56,12 @@ _MAX_BATCH_SIZE = 96
 class OpenAIEmbeddingClient:
     """Embeddings backed by the OpenAI platform API."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        http_client: DefaultAsyncHttpxClient | None = None,
+    ) -> None:
         api_key = settings.openai_api_key.get_secret_value()
         model = settings.openai_embedding_model
 
@@ -80,7 +86,7 @@ class OpenAIEmbeddingClient:
         self._dimensions = settings.embedding_dimensions
         self._send_dimensions = settings.openai_embedding_send_dimensions
         self._max_retries = settings.llm_max_retries
-        self._client = build_client(settings, api_key)
+        self._client = build_client(settings, api_key, http_client=http_client)
         # Bounds how many requests are in flight, so a burst of uploads cannot
         # exhaust the provider quota or the local connection pool.
         self._semaphore = asyncio.Semaphore(settings.llm_max_concurrency)

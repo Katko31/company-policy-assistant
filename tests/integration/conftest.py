@@ -9,15 +9,28 @@ a full run, matching a leftover `policies.csv` instead of its own fixture.
 """
 
 import asyncio
-from collections.abc import Iterator
+import uuid
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
 
 from app.core.config import Environment, Settings
 from app.db.session import create_engine
-from tests.conftest import database_port_is_open
+from app.integrations.streaming.kinesis_client import kinesis_client
+from tests.conftest import (
+    TEST_UPLOAD_DIRECTORY,
+    database_port_is_open,
+    localstack_port_is_open,
+    skip_or_fail_without_localstack,
+)
+from tests.fixtures.kinesis import localstack_settings
+
+if TYPE_CHECKING:
+    from types_aiobotocore_kinesis import KinesisClient
 
 
 class RecordingQueue:
@@ -50,19 +63,19 @@ class BrokenQueue:
         raise ConnectionError("broker unreachable")
 
 
-@pytest.fixture(autouse=True)
-def clean_database() -> Iterator[None]:
-    """Empty the document and conversation tables before each test.
+def _refuse_production(settings: Settings) -> None:
+    """Stop before any cleanup when the settings describe production.
 
-    Deletes rather than truncates so foreign-key cascades apply, and refuses to
-    run outside a local or test environment: wiping tables is exactly the kind
-    of convenience that must not be reachable from anywhere real.
-
-    Sample documents removed by this are restored with `make seed`.
+    Called first, unconditionally: guarding only the database wipe once let a
+    run with PostgreSQL down skip the guard and go on to delete staged files.
     """
-    settings = Settings()
     if settings.environment is Environment.PRODUCTION:
-        pytest.fail("Integration tests must never run against a production database")
+        pytest.fail("Integration tests must never run against a production environment")
+
+
+def _wipe_tables(settings: Settings) -> None:
+    """Delete every document and conversation."""
+    _refuse_production(settings)
 
     async def _wipe() -> None:
         engine = create_engine(settings)
@@ -75,11 +88,40 @@ def clean_database() -> Iterator[None]:
         finally:
             await engine.dispose()
 
+    asyncio.run(_wipe())
+
+
+@pytest.fixture(scope="session", autouse=True)
+def clean_database_after_the_suite() -> Iterator[None]:
+    """Leave the database empty after the last integration test, too.
+
+    The per-test wipe runs *before* each test, so the last test's data used to
+    stay behind: a PENDING `stranded.txt` from the recovery tests showed up in
+    `GET /documents` and looked like a real stuck upload.
+    """
+    yield
+    if database_port_is_open():
+        _wipe_tables(Settings())
+
+
+@pytest.fixture(autouse=True)
+def clean_database() -> Iterator[None]:
+    """Empty the document and conversation tables before each test.
+
+    Deletes rather than truncates so foreign-key cascades apply, and refuses to
+    run outside a local or test environment: wiping tables is exactly the kind
+    of convenience that must not be reachable from anywhere real.
+
+    Sample documents removed by this are restored with `make seed`.
+    """
+    settings = Settings()
+    _refuse_production(settings)
+
     # Checked rather than attempted-and-caught: swallowing the exception would
     # also hide a genuinely broken database behind a silent no-op. When nothing
     # is listening, the tests themselves skip with an actionable message.
     if database_port_is_open():
-        asyncio.run(_wipe())
+        _wipe_tables(settings)
 
     yield
 
@@ -91,9 +133,30 @@ def clean_database() -> Iterator[None]:
 
 
 def _remove_staged_uploads(settings: Settings) -> None:
-    """Delete staged uploads left by a test."""
+    """Delete staged uploads left by a test, only ever in the test directory."""
     directory = Path(settings.upload_storage_path)
+    if directory.resolve() != Path(TEST_UPLOAD_DIRECTORY).resolve():
+        pytest.fail(f"refusing to delete uploads outside the test directory: {directory}")
     if not directory.exists():
         return
     for path in directory.glob("*.upload"):
         path.unlink(missing_ok=True)
+
+
+@pytest_asyncio.fixture
+async def kinesis_stream(
+    request: pytest.FixtureRequest,
+) -> AsyncIterator[tuple["KinesisClient", str]]:
+    """A throwaway LocalStack stream, deleted afterwards, and a client for it."""
+    if not localstack_port_is_open():
+        skip_or_fail_without_localstack(request.config, "LocalStack is not running; 'make up'")
+
+    name = f"test-events-{uuid.uuid4().hex[:8]}"
+    async with kinesis_client(localstack_settings()) as client:
+        await client.create_stream(StreamName=name, ShardCount=1)
+        waiter = client.get_waiter("stream_exists")
+        await waiter.wait(StreamName=name, WaiterConfig={"Delay": 1, "MaxAttempts": 30})
+        try:
+            yield client, name
+        finally:
+            await client.delete_stream(StreamName=name, EnforceConsumerDeletion=True)

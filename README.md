@@ -10,7 +10,7 @@ The purpose of the project is to work through the technologies involved —
 FastAPI, pgvector, Kinesis, Polars, OpenTelemetry — so the application stays
 small and runs locally, while following real production practices.
 
-## Status: step 8 of 9 — Observability
+## Status: complete (9 of 9 steps)
 
 | Step | Content | Status |
 |----|-----------|--------|
@@ -22,7 +22,7 @@ small and runs locally, while following real production practices.
 | 6 | Kinesis, LocalStack, consumer, Parquet | done |
 | 7 | Polars analytics, `GET /api/v1/analytics/summary` | done |
 | 8 | OpenTelemetry, Collector, Tempo, Prometheus, Grafana | done |
-| 9 | Integration tests, documentation | — |
+| 9 | Integration tests, documentation | done |
 
 ## Quick start
 
@@ -33,11 +33,22 @@ make up          # start PostgreSQL, Redis and LocalStack (Kinesis)
 make migrate     # create the schema
 make dev         # run the server
 make worker      # in a second terminal: process uploaded documents
-make consumer    # in a third: turn chat events into Parquet under data/events
+make beat        # in a third: the scheduler for the recovery sweep
+make consumer    # in a fourth: turn chat events into Parquet under data/events
+make seed        # upload sample_data/ and wait until it is searchable
 ```
 
-The worker is a separate process, so `make dev` alone accepts uploads but never
-finishes them — they stay `pending` until a worker runs.
+Each process has a job nothing else does:
+
+| Process | Without it |
+|---|---|
+| `make dev` | no API |
+| `make worker` | uploads are accepted but stay `pending` |
+| `make beat` | work stranded by a broker restart or a killed worker is never recovered |
+| `make consumer` | events wait in the stream (24 h retention) and analytics shows nothing new |
+
+`make up-all` runs all of them in containers instead (and takes port 8000, so
+stop it before `make dev`).
 
 In the Compose `full` profile, the consumer and API share the `events` volume
 at `/app/data/events`. Host processes use `EVENTS_DATA_PATH` from their environment.
@@ -63,12 +74,12 @@ Then:
 Quality checks:
 
 ```bash
-make check       # style + types + tests
+make check       # style + types + layer boundaries + tests
+make check-all   # the same, but integration and LocalStack tests must run
 make help        # all available commands
 ```
 
-Integration tests skip themselves when no database is reachable, so `make test`
-works without Docker running.
+See [Testing](#testing) for what each kind of test covers.
 
 ### Checks run automatically
 
@@ -76,11 +87,12 @@ works without Docker running.
 style, type, boundary and test checks before every commit and refuses the commit
 on failure.
 
-When the commit touches code, the hook **starts PostgreSQL itself** and runs the
-integration tests with `--require-db`, so they cannot silently skip. The
+When the commit touches code, the hook **starts the infrastructure itself**
+(`make up`: PostgreSQL, Redis, LocalStack), applies migrations and runs
+`make check-all`, so integration and LocalStack tests cannot silently skip. The
 invariants worth guarding — no transaction held across a model call, the HNSW
-index existing, cascade deletes — only exist against a real database. Six
-seconds once per session; nothing afterwards, since the check is idempotent.
+index existing, cascade deletes, events reaching Kinesis — only exist against
+real services. Without Docker a code commit is refused.
 
 Documentation-only commits skip the database entirely: needing Docker to fix a
 typo is the kind of friction that gets a hook switched off.
@@ -204,6 +216,50 @@ The prompt asks the model to behave; the guardrails are what enforce it. The
 model is also never asked whether something is *permitted* — it reports the
 rule and the approval it requires, and the decision stays with a human.
 
+## Analytics
+
+The consumer writes every chat event to date-partitioned Parquet
+(`data/events/date=YYYY-MM-DD/`). The summary endpoint reads it with Polars:
+
+```bash
+curl http://127.0.0.1:8000/api/v1/analytics/summary                      # last 7 days
+curl 'http://127.0.0.1:8000/api/v1/analytics/summary?from=2026-12-01&to=2026-12-09'
+```
+
+```json
+{
+  "window": {"from": "2026-12-03", "to": "2026-12-09"},
+  "total_requests": 5,
+  "by_status": {"success": 4, "rejected": 0, "error": 1},
+  "requests_by_model": {"gpt-4o-mini": 5},
+  "success_rate": 0.8,
+  "rejection_rate": 0.0,
+  "errors_by_code": {"llm_timeout": 1},
+  "latency": {"avg_ms": 1840.5, "p95_ms": 2410},
+  "llm_latency": {"avg_ms": 1520.0, "p95_ms": 2050},
+  "tokens": {"input": 2720, "output": 160},
+  "retries": {"total": 1, "requests_with_retries": 1},
+  "rate_limits": {"total": 1, "requests_with_rate_limits": 1},
+  "empty_retrieval_rate": 0.25
+}
+```
+
+(Abridged; `/docs` shows every field.) Definitions worth knowing:
+
+- `success_rate` is `success / (success + error)`. Guardrail rejections are the
+  service working as intended, so they are reported separately as
+  `rejection_rate`.
+- `empty_retrieval_rate` is the share of successful requests where no passage
+  cleared the similarity threshold, so the model was never called.
+- p95 is the nearest-rank value: one that actually occurred.
+- A rate whose denominator is zero is `null`, not `0`.
+- No events yet is a valid answer: `200` with zero requests, also when the
+  events directory does not exist (the service then logs a warning, since that
+  is also what a reader on the wrong volume sees). A file or directory that
+  exists but cannot be read is a `503`, never a quiet week of zeros.
+
+Data lags the API by the consumer's flush interval (a few seconds).
+
 ## Observability
 
 Every process (API, worker, beat, consumer) sends traces and metrics over OTLP
@@ -271,6 +327,33 @@ Telemetry is off by default (`OTEL_ENABLED=false`), and tests always run with it
 off. When the Collector is down, telemetry is dropped and the requests go on
 unaffected.
 
+## Testing
+
+```bash
+make test           # everything; integration tests skip without Docker
+make check-all      # integration and LocalStack tests must run (needs make up + make migrate)
+```
+
+| Kind | Runs against | Covers |
+|---|---|---|
+| Unit (`tests/unit`) | nothing external | chunking, extraction, prompt building, guardrails, output parsing, retry classification, event schema, Polars analytics, consumer logic, telemetry sanitising, Compose wiring |
+| Integration (`tests/integration`) | real PostgreSQL + pgvector | ingestion end to end, HNSW index and ranking, recovery sweep, chat persistence and transaction windows, full chat through the real OpenAI adapters with the HTTP layer mocked |
+| LocalStack (`@pytest.mark.localstack`) | real Kinesis API (LocalStack) | producer → stream → consumer → Parquet; `/chat` → stream → consumer → `/analytics/summary` |
+
+Rules the suite keeps:
+
+- **Never the real provider.** Most tests use the fake clients; the provider
+  tests run the production OpenAI adapters over `httpx.MockTransport`, so
+  retries, 429 counting and error normalisation are exercised with no network.
+- **Never the configured stream.** `EVENT_PUBLISHER=none` is forced for tests;
+  LocalStack tests create a throwaway stream and delete it afterwards.
+- **No silent skips.** Every skip prints its reason, the report header says
+  which services are reachable, and `--require-db` / `--require-localstack`
+  (used by `make check-all`) turn skips into failures.
+- **The database belongs to the tests while they run.** Integration tests empty
+  `documents` and `conversations` before each test and after the last one. Run
+  `make seed` afterwards to get the sample documents back.
+
 ## Database
 
 PostgreSQL runs in Docker from the `pgvector/pgvector:pg17` image, which ships
@@ -299,8 +382,7 @@ URL at runtime from the application settings.
 
 ## Requirements
 
-Python 3.12+, [uv](https://docs.astral.sh/uv/), and Docker with Compose v2
-(needed from step 2 onwards).
+Python 3.12+, [uv](https://docs.astral.sh/uv/), and Docker with Compose v2.
 
 ## Working with secrets
 
@@ -325,6 +407,21 @@ independent layers provide this:
 
 With `LLM_PROVIDER=fake` the application starts without a `.env` file at all:
 every non-secret setting has a sensible default.
+
+## Where this differs from the original specification
+
+The project began from a written specification. Some choices changed along the
+way, on purpose:
+
+| Specification | Here | Why |
+|---|---|---|
+| Azure OpenAI | OpenAI platform API (`gpt-4o-mini`, `text-embedding-3-large` at 1536) | Azure access was lost; the adapter sits behind the same protocol, so only `integrations/` changed |
+| No Celery or Redis | Celery + Redis for ingestion | Embedding a large document does not belong inside an HTTP request; the restriction was lifted |
+| LangSmith tracing | Not used | It would send full prompts and answers to a third party, which the telemetry rules forbid |
+| Prometheus metrics endpoint | Metrics pushed over OTLP to the Collector | One telemetry pipeline for traces and metrics, from every process |
+
+`docs/history.md` records how each step was verified and the incidents behind
+the project's rules.
 
 ## Layout
 

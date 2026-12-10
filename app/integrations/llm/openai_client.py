@@ -26,6 +26,7 @@ from openai import (
     APITimeoutError,
     AuthenticationError,
     BadRequestError,
+    DefaultAsyncHttpxClient,
     PermissionDeniedError,
     RateLimitError,
     omit,
@@ -58,7 +59,12 @@ logger = get_logger(__name__)
 class OpenAILLMClient:
     """Chat completions backed by the OpenAI platform API."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        http_client: DefaultAsyncHttpxClient | None = None,
+    ) -> None:
         api_key = settings.openai_api_key.get_secret_value()
         model = settings.openai_chat_model
 
@@ -78,7 +84,7 @@ class OpenAILLMClient:
 
         self._model = model
         self._max_retries = settings.llm_max_retries
-        self._client = build_client(settings, api_key)
+        self._client = build_client(settings, api_key, http_client=http_client)
         self._semaphore = asyncio.Semaphore(settings.llm_max_concurrency)
 
     @property

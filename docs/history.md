@@ -76,6 +76,25 @@ loaded into every Claude Code session. The rules these stories justify live in
   - a chat metric recorded from a value other than the event's;
   - a storage failure left uncounted;
   - a dashboard query naming a metric that is not exported.
+- **Step 9 — Integration tests and documentation.**
+  - Re-read against `description.odt`: most of its test list already existed.
+    Two gaps were closed. `test_chat_provider.py` runs chat through the
+    production OpenAI adapters with `httpx.MockTransport` in place of the
+    network (`http_client=` on `build_client`). `test_analytics_e2e.py` follows
+    `/chat` → lifespan-built Kinesis publisher → LocalStack → consumer →
+    Parquet → `/analytics/summary`, with no dependency overridden on the
+    analytics side.
+  - Test uploads moved to a temporary directory. The integration tests also
+    wipe the database after the last test.
+  - Final README: four processes, analytics, testing, deviations from the
+    specification.
+
+  *428 tests pass, none skipped.* Each new test was shown to fail by breaking
+  the code on purpose:
+  - 429 not normalised, and provider token counts ignored;
+  - no event published for a failed request;
+  - the analytics dependency pointed at the wrong directory;
+  - a shard opened after the consumer's deadline.
 
 ## Live runs
 
@@ -263,3 +282,10 @@ unrelated question ("what is the capital of Brazil") at most 0.13.
   contracts until `celery` and `redis` joined the forbidden list.
 - **429s were counted only in the chat client**, so a throttled query
   embedding always reported zero.
+- **The production guard was moved inside the database wipe**, which is skipped
+  when PostgreSQL is down. A skipped test then deleted every staged upload
+  in `UPLOAD_STORAGE_PATH`. That is why the guard now runs first,
+  unconditionally, and why tests stage uploads in a temporary directory.
+- **A consumer stopped after a fixed two seconds** read nothing when LocalStack
+  was slow to open a shard. Then a deadline checked only between sleeps let a
+  late read count as on time. `consume` now waits with `asyncio.wait_for`.

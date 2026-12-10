@@ -10,7 +10,7 @@ The purpose of the project is to work through the technologies involved —
 FastAPI, pgvector, Kinesis, Polars, OpenTelemetry — so the application stays
 small and runs locally, while following real production practices.
 
-## Status: 9 of 10 steps done, CI/CD in progress
+## Status: all 10 steps done
 
 | Step | Content | Status |
 |----|-----------|--------|
@@ -23,7 +23,7 @@ small and runs locally, while following real production practices.
 | 7 | Polars analytics, `GET /api/v1/analytics/summary` | done |
 | 8 | OpenTelemetry, Collector, Tempo, Prometheus, Grafana | done |
 | 9 | Integration tests, documentation | done |
-| 10 | CI/CD: GitHub Actions, image scan, GHCR | in progress |
+| 10 | CI/CD: GitHub Actions, image scan, GHCR | done |
 
 ## Quick start
 

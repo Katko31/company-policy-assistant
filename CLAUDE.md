@@ -14,7 +14,7 @@ Polars service aggregates them. The path is instrumented with OpenTelemetry.
 The goal is **learning the technologies**, not shipping a product: small and
 locally runnable, structured with real production practices. The
 specification is the owner's own plan, written before the first step
-(`description.odt`, in Russian); README's status table lists the steps.
+(`description.odt`); README's status table lists the steps.
 
 ## Where things stand
 

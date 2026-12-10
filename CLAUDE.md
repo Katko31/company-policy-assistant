@@ -17,9 +17,14 @@ specification: `description.odt`; the step list below is the plan.
 
 ## Where things stand
 
-All nine steps are done, audited by Codex, committed and pushed to
-`origin/main`. Verification records and the incidents behind the rules:
-`docs/history.md`.
+All ten steps are done, audited by Codex and merged into `origin/main`.
+Verification records and the incidents behind the rules: `docs/history.md`.
+
+- Step 10 added CI/CD (PR #1, squash-merged): every PR and push to `main`
+  runs `checks`, `tests` and `image`; a green `main` publishes the
+  Trivy-scanned digest to GHCR as `main`, `latest` and `sha-…`. Three audit
+  rounds; every finding was fixed. Every change to `main` now goes through a
+  branch and a PR, docs included.
 
 - Step 9 closed the gaps against `description.odt`: chat through the real
   OpenAI adapters over `httpx.MockTransport` (`test_chat_provider.py`), the
@@ -186,7 +191,7 @@ Each step is a separate session and leaves the app working and verifiable.
 - [x] 7 — Polars analytics (`GET /api/v1/analytics/summary`)
 - [x] 8 — Observability (OpenTelemetry, Collector, Tempo, Prometheus, Grafana)
 - [x] 9 — Integration tests and documentation
-- [ ] 10 — CI/CD (GitHub Actions, Trivy, GHCR) — branch `ci/github-actions`
+- [x] 10 — CI/CD (GitHub Actions, Trivy, GHCR)
 
 ## Decisions made
 
@@ -200,7 +205,7 @@ Each step is a separate session and leaves the app working and verifiable.
 | LangSmith | Skipped: it would send full prompts and answers to a third party, against the telemetry rule. The `LANGSMITH_*` settings are unused. |
 | `DocumentStatus` | All four values are live, each with the code that writes it. Never keep unreachable states. |
 | CD | A green `main` publishes the image to GHCR (`sha-…`, `latest`); a `vX.Y.Z` tag publishes a release. No deployment until `/chat` has authentication. |
-| Git | `main`, changed only through a PR with green CI; remote `origin` = private `git@github.com:Katko31/company-policy-assistant.git` over SSH (`gh` not installed). Commit and push only when asked — a commit is not a push. |
+| Git | `main`, changed only through a PR with green CI; remote `origin` = private `git@github.com:Katko31/company-policy-assistant.git` over SSH. `gh` is installed with a read-only token: it reads PRs and runs, but cannot merge, so the user merges in the web UI. Commit and push only when asked — a commit is not a push. |
 
 ## Known limitations, accepted deliberately
 
@@ -221,6 +226,16 @@ Each step is a separate session and leaves the app working and verifiable.
   - Celery logs a failed task's exception message in its own error log. Our
     tasks raise normalised errors, so this is narrow, but it is outside the
     span sanitizer.
+- **CI/CD (step 10):**
+  - GHCR keeps every `sha-…` version; there is no retention job. Free private
+    storage is about 500 MB. Delete by hand on the package page, and never an
+    untagged version that a tagged one uses: `latest` is an index whose image
+    and attestation manifests show up as separate untagged versions.
+  - A run takes about 5 minutes: `image` waits for `tests` (2 + 2.5 min).
+    Building and scanning in parallel with `tests`, with only the publish
+    waiting for them, would save about 2 minutes. Not worth the extra job yet.
+  - `main` is protected only by the local pre-push hook; `--no-verify` or a
+    clone without `make hooks` bypasses it.
 
 ## Out of scope
 

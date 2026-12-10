@@ -154,13 +154,15 @@ check-all: lint typecheck lint-imports  ## Full check; integration tests must ru
 # Each run gets a fresh, unique name and never drops a database it did not
 # create: `createdb` fails on an existing name, and the cleanup trap is set
 # only after `createdb` succeeded, so a database that happens to share the
-# name is left alone.
+# name is left alone. A failed cleanup fails the target: a leftover database
+# must not pass quietly.
 MIGRATION_CHECK_PREFIX := policy_migration_check
 
 check-migrations:  ## Upgrade, downgrade to base, upgrade again, on a throwaway database
 	@db="$(MIGRATION_CHECK_PREFIX)_$$(date +%s)_$$$$"; \
 	docker exec -e DB="$$db" policy-postgres sh -c 'createdb -U "$$POSTGRES_USER" "$$DB"' || exit 1; \
-	trap 'docker exec -e DB="$$db" policy-postgres sh -c "dropdb -U \"\$$POSTGRES_USER\" \"\$$DB\""' EXIT; \
+	trap 'rc=$$?; docker exec -e DB="$$db" policy-postgres sh -c "dropdb -U \"\$$POSTGRES_USER\" \"\$$DB\"" \
+		|| { echo "check-migrations: could not drop $$db" >&2; [ $$rc -ne 0 ] || rc=1; }; exit $$rc' EXIT; \
 	export POSTGRES_HOST=127.0.0.1 POSTGRES_DB="$$db"; \
 	uv run alembic upgrade head \
 		&& uv run alembic downgrade base \

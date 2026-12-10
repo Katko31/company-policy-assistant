@@ -179,7 +179,10 @@ unrelated question ("what is the capital of Brazil") at most 0.13.
     name. Each run now creates a uniquely named database and drops only one
     it created: `createdb` fails on an existing name, and the cleanup trap is
     set after it. A same-named database with a marker row survived both a
-    normal run and a forced collision, which exits 1.
+    normal run and a forced collision, which exits 1. A third round found
+    that a failed cleanup still exited 0; the trap now keeps the run's status
+    and fails on a leftover database (shown with a `docker` shim refusing
+    `dropdb`).
   - *Smoke accepted `event_stream: not_configured`.* It now requires every
     listed component to be `ok`.
   - *The image was built twice, `latest` followed any branch, and the cached

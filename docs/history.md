@@ -95,6 +95,35 @@ loaded into every Claude Code session. The rules these stories justify live in
   - no event published for a failed request;
   - the analytics dependency pointed at the wrong directory;
   - a shard opened after the consumer's deadline.
+- **Step 10 — CI/CD.** Branch `ci/github-actions`.
+  - One GitHub Actions workflow with three jobs, each step a make target:
+    `checks` (ruff, actionlint, mypy, import-linter), `tests` (`make up`,
+    `make migrate`, `make check-all`, `make check-migrations`, `make smoke`)
+    and `image` (Trivy scan, then a GHCR publish on `main` and `v*` tags).
+    The workflow holds no secrets, its actions are pinned to commit SHAs, and
+    Dependabot proposes updates weekly. uv is pinned in the Dockerfile.
+  - The first run failed twice, and the workflow had a bug both times. The
+    first failure came from the image name: `github.repository` keeps the
+    owner's capitals, and Docker rejects them. The second came from Trivy's
+    first scan, which found 28 fixable vulnerabilities: pypdf 6.14.2 (18
+    HIGH), certifi (1 CRITICAL), and libc, openssl and zstd in
+    `python:3.12-slim` (9 HIGH). The fix raised pypdf to `>=6.21.4,<7`,
+    because a security fix should not turn into a parser major version, and
+    made the runtime stage apply Debian security updates.
+  - GitHub does not enforce rulesets on a private repository on the free
+    plan. The ruleset was created anyway, so a plan change enables it, and
+    `.githooks/pre-push` refuses a push to `main` until then.
+
+  *A full run takes about 6 minutes.* Each check was shown to fail by
+  breaking something on purpose, in CI unless noted:
+  - an E741 ruff violation fails `checks` and `tests`, and `image` is skipped;
+  - LocalStack on a closed port gives 424 passed, 4 errors and 0 skipped, so
+    `--require-localstack` holds in CI;
+  - a `downgrade()` dropping a missing column fails the migration round trip
+    after `check-all` passed;
+  - a workflow typo fails actionlint (locally);
+  - a push or a deletion of `main` is refused by the pre-push hook (locally,
+    including a real `git push --dry-run`).
 
 ## Live runs
 
@@ -141,6 +170,31 @@ scores confirm 0.22: relevant passages 0.33–0.61, unrelated questions at most
 unrelated question ("what is the capital of Brazil") at most 0.13.
 
 ## Incidents behind the rules
+
+- **Step 10 audits (2026-12-10), six findings, then two more; all confirmed
+  and fixed, each shown to fail without the fix.**
+  - *`check-migrations` ran `downgrade base` on the configured database*,
+    which wipes every table. It moved to a throwaway database; the re-audit
+    found that a fixed name still let it drop an existing database of that
+    name. Each run now creates a uniquely named database and drops only one
+    it created: `createdb` fails on an existing name, and the cleanup trap is
+    set after it. A same-named database with a marker row survived both a
+    normal run and a forced collision, which exits 1. A third round found
+    that a failed cleanup still exited 0; the trap now keeps the run's status
+    and fails on a leftover database (shown with a `docker` shim refusing
+    `dropdb`).
+  - *Smoke accepted `event_stream: not_configured`.* It now requires every
+    listed component to be `ok`.
+  - *The image was built twice, `latest` followed any branch, and the cached
+    `apt-get upgrade` layer could keep stale packages.* Publishing now pushes
+    the scanned build by digest and tags that digest; `latest` only on
+    `main`; the runtime stage is rebuilt without cache. The publish path was run on the branch before merge:
+    Trivy scanned the same digest that received both tags.
+  - *The analytics e2e test passed with a duplicate publish*, because the
+    consumer deduplicates. It now counts stream records before
+    deduplication. The count loop had no bound and could spin until the CI
+    job timeout on a shard reporting lag; it now pauses between calls and
+    fails within 30 s.
 
 - **Step 8 audit (2026-12-06), eight findings, all confirmed and fixed with a
   test shown to fail without the fix.**

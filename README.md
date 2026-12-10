@@ -10,7 +10,7 @@ The purpose of the project is to work through the technologies involved —
 FastAPI, pgvector, Kinesis, Polars, OpenTelemetry — so the application stays
 small and runs locally, while following real production practices.
 
-## Status: complete (9 of 9 steps)
+## Status: 9 of 10 steps done, CI/CD in progress
 
 | Step | Content | Status |
 |----|-----------|--------|
@@ -23,6 +23,7 @@ small and runs locally, while following real production practices.
 | 7 | Polars analytics, `GET /api/v1/analytics/summary` | done |
 | 8 | OpenTelemetry, Collector, Tempo, Prometheus, Grafana | done |
 | 9 | Integration tests, documentation | done |
+| 10 | CI/CD: GitHub Actions, image scan, GHCR | in progress |
 
 ## Quick start
 
@@ -99,6 +100,38 @@ typo is the kind of friction that gets a hook switched off.
 
 Bypass deliberately with `git commit --no-verify`. If hooks were never
 activated, run `make hooks`.
+
+### CI/CD (GitHub Actions)
+
+The hook can be skipped; CI cannot. `.github/workflows/ci.yml` runs on every
+pull request, every push to `main` and every `v*` tag, and calls the same make
+targets as the hook:
+
+| Job | What it runs |
+|---|---|
+| `checks` | `make lint` (ruff, actionlint), `make typecheck`, `make lint-imports` |
+| `tests` | `make up`, `make migrate`, `make check-all` (skips fail), `make check-migrations` (downgrade to base and back), `make smoke` (the built image answers `/health` with every component ok) |
+| `image` | builds the image, scans it with Trivy (fixable CRITICAL/HIGH fail), and on `main` or a tag publishes it to GHCR |
+
+`main` accepts changes only through a pull request with all three jobs green.
+GitHub does not enforce rulesets on a private repository on the free plan, so
+a `pre-push` hook (`.githooks/pre-push`, activated by `make hooks`) refuses a
+push to `main` locally; bypass deliberately with `git push --no-verify`.
+CI holds no secrets: tests use `LLM_PROVIDER=fake`, and `.env` comes from
+`.env.example`. Dependabot proposes weekly updates for actions, Python
+packages and the base image, and each one goes through the same pipeline.
+
+Published tags: `sha-<commit>`, `main` and `latest` for `main`; `1.2.3` and
+`1.2` for a `v1.2.3` tag. The package is private like the repository, so
+pulling it needs a personal access token with `read:packages`:
+
+```bash
+echo "$TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
+docker pull ghcr.io/katko31/company-policy-assistant:latest
+```
+
+There is no deployment step: `/chat` has no authentication, so the image is
+not meant to run anywhere public yet.
 
 ## Uploading documents
 

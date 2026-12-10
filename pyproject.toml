@@ -15,7 +15,7 @@ dependencies = [
     "alembic>=1.14",
     "pgvector>=0.3.6",
     "polars>=1.43",
-    "pypdf>=5.1",
+    "pypdf>=6.21.4,<7",
     # Required by FastAPI to parse multipart file uploads.
     "python-multipart>=0.0.20",
     # Official async client, used only by the OpenAI adapters.
@@ -48,6 +48,7 @@ dev = [
     "import-linter>=2.1",
     "types-aiobotocore[kinesis]>=2.25,<2.26",
     "pyyaml>=6.0",
+    "actionlint-py>=1.7.12.25",
 ]
 
 [tool.ruff]

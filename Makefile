@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install hooks dev worker worker-status beat sweep consumer seed lint lint-imports format typecheck test test-integration check check-all check-provider env require-env \
+.PHONY: help install hooks dev worker worker-status beat sweep consumer seed lint lint-imports format typecheck test test-integration check check-all check-provider check-migrations smoke smoke-check env require-env \
         up up-all up-obs down logs psql dashboard migrate migrate-down migration reset-db
 
 help:  ## Show available commands
@@ -119,9 +119,10 @@ check-provider:  ## Verify the LLM provider with one real embedding and chat cal
 
 # --- Quality ---
 
-lint:  ## Check style and catch common mistakes
+lint:  ## Check style, catch common mistakes, validate the GitHub Actions workflows
 	uv run ruff check .
 	uv run ruff format --check .
+	uv run actionlint
 
 format:  ## Format the code
 	uv run ruff format .
@@ -143,3 +144,50 @@ check: lint typecheck lint-imports test  ## Full check: style, types, boundaries
 
 check-all: lint typecheck lint-imports  ## Full check; integration tests must run, not skip
 	uv run pytest --require-db --require-localstack
+
+# Catches a broken downgrade() before anyone needs it to roll back. Runs on a
+# throwaway database created inside the local container and dropped afterwards,
+# never on the configured one: a round trip through `downgrade base` deletes
+# every table, and .env may point anywhere. Host and database are forced from
+# the environment, which pydantic-settings prefers to .env; the credentials
+# stay those of .env, which Compose gave the container.
+# Each run gets a fresh, unique name and never drops a database it did not
+# create: `createdb` fails on an existing name, and the cleanup trap is set
+# only after `createdb` succeeded, so a database that happens to share the
+# name is left alone. A failed cleanup fails the target: a leftover database
+# must not pass quietly.
+MIGRATION_CHECK_PREFIX := policy_migration_check
+
+check-migrations:  ## Upgrade, downgrade to base, upgrade again, on a throwaway database
+	@db="$(MIGRATION_CHECK_PREFIX)_$$(date +%s)_$$$$"; \
+	docker exec -e DB="$$db" policy-postgres sh -c 'createdb -U "$$POSTGRES_USER" "$$DB"' || exit 1; \
+	trap 'rc=$$?; docker exec -e DB="$$db" policy-postgres sh -c "dropdb -U \"\$$POSTGRES_USER\" \"\$$DB\"" \
+		|| { echo "check-migrations: could not drop $$db" >&2; [ $$rc -ne 0 ] || rc=1; }; exit $$rc' EXIT; \
+	export POSTGRES_HOST=127.0.0.1 POSTGRES_DB="$$db"; \
+	uv run alembic upgrade head \
+		&& uv run alembic downgrade base \
+		&& uv run alembic upgrade head \
+		&& echo "check-migrations: head -> base -> head passed on $$db"
+
+# Builds the image and starts the `full` profile, then checks /health: every
+# component must be ok, the database and the event stream reached from inside
+# the compose network through the image that would be shipped. A top-level
+# "ok" is not enough -- with EVENT_PUBLISHER=none it is reported next to
+# event_stream "not_configured", which proves nothing about Kinesis.
+# Takes port 8000: stop `make dev` first.
+SMOKE_URL ?= http://127.0.0.1:8000/health
+SMOKE_ATTEMPTS ?= 60
+SMOKE_COMPONENTS := database event_stream
+
+smoke: require-env  ## Build the image, start the full stack, require /health all ok
+	docker compose --profile full up -d --build localstack app
+	@$(MAKE) --no-print-directory smoke-check
+
+smoke-check:  ## Poll /health until database and event_stream are both ok (bounded)
+	@for i in $$(seq 1 $(SMOKE_ATTEMPTS)); do \
+		body=$$(curl -fsS --max-time 5 "$(SMOKE_URL)" 2>/dev/null) \
+			&& echo "$$body" | python3 -I -c 'import json, sys; c = json.load(sys.stdin)["components"]; sys.exit(0 if all(c.get(n) == "ok" for n in sys.argv[1:]) else 1)' $(SMOKE_COMPONENTS) \
+			&& { echo "smoke: $$body"; exit 0; }; \
+		sleep 2; \
+	done; \
+	echo "smoke: $(SMOKE_URL) never reported $(SMOKE_COMPONENTS) ok (last: $$body)"; exit 1

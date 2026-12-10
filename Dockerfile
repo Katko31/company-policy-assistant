@@ -4,7 +4,9 @@
 
 FROM python:3.12-slim AS builder
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+# Pinned, matching CI and the local toolchain: an unpinned tool makes the
+# published image depend on the day it was built.
+COPY --from=ghcr.io/astral-sh/uv:0.10.4 /uv /usr/local/bin/uv
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -25,6 +27,14 @@ RUN uv sync --frozen --no-dev
 
 
 FROM python:3.12-slim AS runtime
+
+# The official image is rebuilt on its own schedule, so it can ship Debian
+# packages (libc, openssl) for days after a security fix is out. CI's image
+# scan fails on any fixable HIGH/CRITICAL, so apply the fixes here. Only in
+# the runtime stage: nothing from the builder's system packages is shipped.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
 
 # Running as a non-root user limits what a compromised process can do.
 RUN groupadd --system app && useradd --system --gid app --create-home app

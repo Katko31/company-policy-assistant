@@ -1,0 +1,26 @@
+# Weekly dependency updates. Each one arrives as a PR and passes the same CI
+# as any other change, so an update that breaks a test never reaches main.
+# Grouped per ecosystem to keep it to a few PRs a week.
+
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      python:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+#
+# Refuses a push to main: main changes only through a pull request with green
+# CI (.github/workflows/ci.yml).
+#
+# GitHub would enforce this with a ruleset, but rulesets are not enforced on a
+# private repository on the free plan. The ruleset is kept in the repository
+# settings and takes over if the plan changes; until then this hook is the
+# guard. Like pre-commit it is local and can be bypassed -- its job is to stop
+# an accidental push, not a deliberate one.
+#
+# Git passes one line per ref being pushed on stdin:
+#   <local ref> <local sha> <remote ref> <remote sha>
+#
+# Escape hatch: git push --no-verify.
+
+set -uo pipefail
+
+PROTECTED_REF="refs/heads/main"
+
+RED=$(tput setaf 1 2>/dev/null || echo "")
+BOLD=$(tput bold 2>/dev/null || echo "")
+RESET=$(tput sgr0 2>/dev/null || echo "")
+
+while read -r _local_ref _local_sha remote_ref _remote_sha; do
+    if [ "$remote_ref" = "$PROTECTED_REF" ]; then
+        echo ""
+        echo "${RED}${BOLD}pre-push: pushing to main is not allowed${RESET}"
+        echo "main changes only through a pull request with green CI."
+        echo "Push a branch instead: git push -u origin <branch>"
+        echo "Bypass deliberately with: git push --no-verify"
+        exit 1
+    fi
+done
+
+exit 0

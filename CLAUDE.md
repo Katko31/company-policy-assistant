@@ -105,9 +105,11 @@ once, kept here so they are never out of view.
 | Mechanism | What it does | Where |
 |---|---|---|
 | Git pre-commit hook | Runs `make check`; for commits touching code, starts infrastructure (`make up`) and runs `make check-all` so integration and LocalStack tests run for real. Without Docker a code commit is refused. | `.githooks/pre-commit`, activated by `make hooks` |
+| Git pre-push hook | Refuses a push to `main` (and its deletion): `main` changes only through a PR. Stands in for a GitHub ruleset, which the free plan does not enforce on a private repository; the ruleset exists and takes over on a plan change. | `.githooks/pre-push`, activated by `make hooks` |
 | Claude `PreToolUse` hook | Blocks `git commit` when `core.hooksPath` is unset. | `.claude/settings.json` |
 | Claude `PostToolUse` hook | Runs `ruff format` and `ruff check --fix` on edited `.py` files. | `.claude/settings.json` |
 | import-linter | Layer rules as three `forbidden` contracts. | `pyproject.toml` |
+| GitHub Actions | `checks`, `tests` (`check-all`, `check-migrations`, `smoke`), `image` (Trivy, GHCR publish on `main`/tags). Calls make targets only; no secrets; actions pinned to SHAs. | `.github/workflows/ci.yml`, `.github/dependabot.yml` |
 | ruff `TID251` | Bans `opentelemetry.sdk`, `.exporter` and `.instrumentation` outside `app/core/telemetry.py` (import-linter cannot forbid submodules of an external package). | `pyproject.toml` |
 
 - **The hook delegates to `make`, never copies it** (a copy drifted within a
@@ -184,6 +186,7 @@ Each step is a separate session and leaves the app working and verifiable.
 - [x] 7 — Polars analytics (`GET /api/v1/analytics/summary`)
 - [x] 8 — Observability (OpenTelemetry, Collector, Tempo, Prometheus, Grafana)
 - [x] 9 — Integration tests and documentation
+- [ ] 10 — CI/CD (GitHub Actions, Trivy, GHCR) — branch `ci/github-actions`
 
 ## Decisions made
 
@@ -196,7 +199,8 @@ Each step is a separate session and leaves the app working and verifiable.
 | Metrics | Through OpenTelemetry: every process pushes OTLP to the Collector, which forwards traces to Tempo and exposes metrics for Prometheus. No `prometheus-client`, no `/metrics` route. |
 | LangSmith | Skipped: it would send full prompts and answers to a third party, against the telemetry rule. The `LANGSMITH_*` settings are unused. |
 | `DocumentStatus` | All four values are live, each with the code that writes it. Never keep unreachable states. |
-| Git | `main`; remote `origin` = private `git@github.com:Katko31/company-policy-assistant.git` over SSH (`gh` not installed). Commit and push only when asked — a commit is not a push. |
+| CD | A green `main` publishes the image to GHCR (`sha-…`, `latest`); a `vX.Y.Z` tag publishes a release. No deployment until `/chat` has authentication. |
+| Git | `main`, changed only through a PR with green CI; remote `origin` = private `git@github.com:Katko31/company-policy-assistant.git` over SSH (`gh` not installed). Commit and push only when asked — a commit is not a push. |
 
 ## Known limitations, accepted deliberately
 

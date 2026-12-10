@@ -46,7 +46,7 @@ fail() {
 # documentation is the failure that matters, and the cost of being wrong the
 # other way is six seconds.
 staged=$(git diff --cached --name-only --diff-filter=ACMR)
-if echo "$staged" | grep -qE '\.py$|^pyproject\.toml$|^docker-compose\.yml$|^Dockerfile$|^uv\.lock$|^Makefile$|^\.githooks/|^alembic\.ini$'; then
+if echo "$staged" | grep -qE '\.py$|^pyproject\.toml$|^docker-compose\.yml$|^Dockerfile$|^uv\.lock$|^Makefile$|^\.githooks/|^\.github/|^alembic\.ini$'; then
     touches_code=1
 else
     touches_code=0

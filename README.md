@@ -11,6 +11,9 @@ FastAPI, pgvector, Kinesis, Polars, OpenTelemetry, TypeScript, Playwright — so
 the application stays small and runs locally, while following real production
 practices.
 
+How it works, in diagrams — components, upload, document status, chat, events,
+observability, CI: [`docs/architecture.md`](docs/architecture.md).
+
 ## Status: all 12 steps done
 
 | Step | Content | Status |

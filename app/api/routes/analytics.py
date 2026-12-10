@@ -10,6 +10,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query
 
 from app.api.dependencies import AnalyticsServiceDep
+from app.api.responses import INVALID_REQUEST, error_responses
 from app.schemas.analytics import AnalyticsSummaryResponse
 
 router = APIRouter(prefix="/api/v1/analytics", tags=["analytics"])
@@ -19,10 +20,12 @@ router = APIRouter(prefix="/api/v1/analytics", tags=["analytics"])
     "/summary",
     response_model=AnalyticsSummaryResponse,
     summary="Summarise chat requests over a window of days",
-    responses={
-        422: {"description": "The window is inverted or longer than 90 days"},
-        503: {"description": "The event dataset could not be read"},
-    },
+    responses=error_responses(
+        {
+            422: f"The window is inverted or longer than 90 days. {INVALID_REQUEST}",
+            503: "The event dataset could not be read",
+        }
+    ),
 )
 async def summary(
     service: AnalyticsServiceDep,

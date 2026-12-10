@@ -9,12 +9,16 @@ Debugging details go to the log (the `detail` field); the client receives the
 safe `message`.
 """
 
+from http import HTTPStatus
 from typing import Any
 
 from fastapi import FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.logging import get_logger
+from app.schemas.errors import ErrorDetail, ErrorResponse
 
 logger = get_logger(__name__)
 
@@ -184,7 +188,7 @@ class AnalyticsUnavailableError(AppError):
 
 
 def _error_body(error_code: str, message: str) -> dict[str, Any]:
-    return {"error": {"code": error_code, "message": message}}
+    return ErrorResponse(error=ErrorDetail(code=error_code, message=message)).model_dump()
 
 
 async def app_error_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -222,7 +226,74 @@ async def unhandled_error_handler(request: Request, exc: Exception) -> JSONRespo
     )
 
 
+def _field_path(location: tuple[int | str, ...]) -> str:
+    # ("body", "question") -> "question"; ("query", "limit") -> "limit".
+    # A whole-body error keeps its single element: "body".
+    parts = location[1:] or location
+    return ".".join(str(part) for part in parts)
+
+
+async def request_validation_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Answer a request that does not match the schema in the shared error shape.
+
+    FastAPI's own body echoes the rejected `input` back and quotes pydantic's
+    messages, some of which quote part of the input too (an invalid UUID names
+    the offending character). Only the field path and the error type are used
+    here: both come from the schema, never from what the caller sent.
+    """
+    assert isinstance(exc, RequestValidationError)
+
+    problems = [
+        f"{_field_path(tuple(error.get('loc', ())))} ({error.get('type', 'invalid')})"
+        for error in exc.errors()
+    ]
+    logger.warning(
+        "Request failed validation",
+        extra={"error_code": "request_validation_error", "path": request.url.path},
+    )
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        content=_error_body(
+            "request_validation_error",
+            "Invalid request: " + "; ".join(problems),
+        ),
+    )
+
+
+_HTTP_ERROR_CODES = {
+    # FastAPI's answer to a body it cannot even decode (invalid UTF-8 inside
+    # JSON, multipart without a boundary), before validation can run.
+    status.HTTP_400_BAD_REQUEST: "malformed_body",
+    status.HTTP_404_NOT_FOUND: "not_found",
+    status.HTTP_405_METHOD_NOT_ALLOWED: "method_not_allowed",
+}
+
+
+async def http_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Answer the framework's own errors (unknown route, wrong method) in the shared shape.
+
+    The message is the standard reason phrase for the status, not the
+    exception's detail, so nothing but text we chose reaches the caller.
+    Headers are kept: a 405 must say which methods are allowed.
+    """
+    assert isinstance(exc, StarletteHTTPException)
+
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=_error_body(
+            _HTTP_ERROR_CODES.get(exc.status_code, "http_error"),
+            HTTPStatus(exc.status_code).phrase,
+        ),
+        headers=exc.headers,
+    )
+
+
 def register_exception_handlers(app: FastAPI) -> None:
-    """Attach the handlers to the application."""
+    """Attach the handlers to the application.
+
+    Every error leaves in one shape (`ErrorResponse`), whichever layer raised it.
+    """
     app.add_exception_handler(AppError, app_error_handler)
+    app.add_exception_handler(RequestValidationError, request_validation_error_handler)
+    app.add_exception_handler(StarletteHTTPException, http_exception_handler)
     app.add_exception_handler(Exception, unhandled_error_handler)

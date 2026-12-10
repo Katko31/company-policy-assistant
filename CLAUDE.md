@@ -13,28 +13,20 @@ Polars service aggregates them. The path is instrumented with OpenTelemetry.
 
 The goal is **learning the technologies**, not shipping a product: small and
 locally runnable, structured with real production practices. Original
-specification: `description.odt`; the step list below is the plan.
+specification: `description.odt`; README's status table lists the steps.
 
 ## Where things stand
 
-All ten steps are done, audited by Codex and merged into `origin/main`.
-Verification records and the incidents behind the rules: `docs/history.md`.
+Steps 1–11 are done, each in its own session, leaving the app working and
+verifiable, and each audited by Codex. Steps 1–10 are merged into
+`origin/main`; step 11 (frontend and Playwright) is on `feat/frontend`,
+waiting for its PR. What was verified, and the incidents behind the rules:
+`docs/history.md`.
 
-- Step 10 added CI/CD (PR #1, squash-merged): every PR and push to `main`
-  runs `checks`, `tests` and `image`; a green `main` publishes the
-  Trivy-scanned digest to GHCR as `main`, `latest` and `sha-…`. Three audit
-  rounds; every finding was fixed. Every change to `main` now goes through a
-  branch and a PR, docs included.
-
-- Step 9 closed the gaps against `description.odt`: chat through the real
-  OpenAI adapters over `httpx.MockTransport` (`test_chat_provider.py`), the
-  `/chat` → Kinesis → consumer → `/analytics/summary` path
-  (`test_analytics_e2e.py`), test uploads in a temporary directory, a database
-  wipe after the last integration test, and the final README. Two audit rounds;
-  every finding was fixed.
 - The step 8 audit's fourth-round fixes (propagation, exemplars) were never
   re-audited on their own.
-- **Next: the LangChain work, in a new branch, not `main`.** The user leads it;
+- **Next: merge step 11, then the LangChain work, in a new branch, not
+  `main`.** The user leads it;
   read `docs/interview/refactoring-plan.ru.md` (local only, git-excluded) first,
   and do not create the branch until asked.
 
@@ -57,6 +49,7 @@ changing code in an area, make sure its file is loaded** (read it if not).
 | Settings, startup checks, logging, telemetry, metrics, Grafana | `app/core/CLAUDE.md` |
 | Kinesis consumer, Parquet | `consumer/CLAUDE.md` |
 | Skips, isolation, fixtures | `tests/CLAUDE.md` |
+| Frontend, generated API types, Playwright, `make e2e` | `frontend/CLAUDE.md` |
 
 ## Conventions
 
@@ -104,17 +97,25 @@ once, kept here so they are never out of view.
   Grafana panel and `/analytics/summary` cannot disagree. (`app/core`)
 - **Tests never call the real provider or publish to the configured stream;
   a silent skip is a failure in disguise.** (`tests`)
+- **The browser gets only generated API types, shape-checked responses and
+  text.** No hand-written API type, no `dangerouslySetInnerHTML`; every error
+  is an `ErrorResponse` declared on its route. (`frontend`, `app/core`)
+- **Browser tests never touch the development stack.** UI tests mock every
+  call; `make e2e` runs in its own throwaway Compose project with the fake
+  provider forced. (`frontend`)
 
 ## Automated enforcement
 
 | Mechanism | What it does | Where |
 |---|---|---|
-| Git pre-commit hook | Runs `make check`; for commits touching code, starts infrastructure (`make up`) and runs `make check-all` so integration and LocalStack tests run for real. Without Docker a code commit is refused. | `.githooks/pre-commit`, activated by `make hooks` |
+| Git pre-commit hook | Runs `make check`; for commits touching code, starts infrastructure (`make up`) and runs `make check-all` so integration and LocalStack tests run for real. Without Docker a code commit is refused. Commits touching `frontend/` also run `make fe-check` and `make e2e-ui`. | `.githooks/pre-commit`, activated by `make hooks` |
 | Git pre-push hook | Refuses a push to `main` (and its deletion): `main` changes only through a PR. Stands in for a GitHub ruleset, which the free plan does not enforce on a private repository; the ruleset exists and takes over on a plan change. | `.githooks/pre-push`, activated by `make hooks` |
 | Claude `PreToolUse` hook | Blocks `git commit` when `core.hooksPath` is unset. | `.claude/settings.json` |
 | Claude `PostToolUse` hook | Runs `ruff format` and `ruff check --fix` on edited `.py` files. | `.claude/settings.json` |
 | import-linter | Layer rules as three `forbidden` contracts. | `pyproject.toml` |
-| GitHub Actions | `checks`, `tests` (`check-all`, `check-migrations`, `smoke`), `image` (Trivy, GHCR publish on `main`/tags). Calls make targets only; no secrets; actions pinned to SHAs. | `.github/workflows/ci.yml`, `.github/dependabot.yml` |
+| GitHub Actions | `checks` (+ `fe-check`), `tests` (`check-all`, `check-migrations`, `smoke`, which requires the page), `e2e` (`e2e-ui`, `e2e`), `image` (Trivy, GHCR publish on `main`/tags; waits for the other three). Calls make targets only; no secrets; actions pinned to SHAs. | `.github/workflows/ci.yml`, `.github/dependabot.yml` |
+| ESLint, `tsc --strict`, openapi-typescript `--check` | Type-checked lint rules, `dangerouslySetInnerHTML` banned, generated API types up to date. | `frontend/eslint.config.js`, `make fe-check` |
+| OpenAPI tests | The committed `openapi.json` matches the app; every failure status declares `ErrorResponse`; routes with a body declare 400 and 422. | `tests/unit/test_openapi_*.py` |
 | ruff `TID251` | Bans `opentelemetry.sdk`, `.exporter` and `.instrumentation` outside `app/core/telemetry.py` (import-linter cannot forbid submodules of an external package). | `pyproject.toml` |
 
 - **The hook delegates to `make`, never copies it** (a copy drifted within a
@@ -153,6 +154,14 @@ make check-all      # the same, but integration tests must run, not skip
 make check-provider # verify the configured LLM provider (never prints the key)
 make psql           # psql shell
 make reset-db       # drop the volume and rebuild the schema
+
+make fe-install     # frontend dependencies, exactly as locked (npm ci)
+make fe-browsers    # the Chromium build Playwright expects
+make fe-dev         # frontend on :5173, proxying the API to :8000
+make fe-check       # ESLint, Prettier, TypeScript, API types up to date, build
+make api-types      # regenerate frontend/openapi.json and the TypeScript types
+make e2e-ui         # Playwright against the built page, API mocked
+make e2e            # Playwright journey on a throwaway full stack (fake provider)
 ```
 
 Running locally takes **four processes**: `make dev`, `make worker`,
@@ -178,21 +187,6 @@ containers and takes port 8000, so stop it before `make dev`.
   logs or telemetry.
 - After editing `.claude/settings.json`, restart the Claude Code session.
 
-## Implementation status
-
-Each step is a separate session and leaves the app working and verifiable.
-
-- [x] 1 — Skeleton, configuration, secret protection
-- [x] 2 — PostgreSQL + pgvector (HNSW, Alembic)
-- [x] 3 — Document ingestion (chunking, extraction, embeddings, vector store)
-- [x] 4 — RAG pipeline (LLM client, guardrails, prompts, `/chat`)
-- [x] 5 — Asynchronous ingestion (Celery + Redis, recovery sweep)
-- [x] 6 — Kinesis events (producer, LocalStack, consumer, Parquet)
-- [x] 7 — Polars analytics (`GET /api/v1/analytics/summary`)
-- [x] 8 — Observability (OpenTelemetry, Collector, Tempo, Prometheus, Grafana)
-- [x] 9 — Integration tests and documentation
-- [x] 10 — CI/CD (GitHub Actions, Trivy, GHCR)
-
 ## Decisions made
 
 | Topic | Decision |
@@ -205,6 +199,7 @@ Each step is a separate session and leaves the app working and verifiable.
 | LangSmith | Skipped: it would send full prompts and answers to a third party, against the telemetry rule. The `LANGSMITH_*` settings are unused. |
 | `DocumentStatus` | All four values are live, each with the code that writes it. Never keep unreachable states. |
 | CD | A green `main` publishes the image to GHCR (`sha-…`, `latest`); a `vX.Y.Z` tag publishes a release. No deployment until `/chat` has authentication. |
+| Frontend | The specification said "do not implement a frontend"; the user revised it in step 11. React 19 + Vite + TypeScript 5.9 (pinned by its tools' peer ranges), no UI library. Built in a Node stage of the Dockerfile and served by FastAPI (`GET /`, `/assets` only): one origin, no CORS, one scanned image. Types generated from OpenAPI rather than a hand-written client or zod schemas. |
 | Git | `main`, changed only through a PR with green CI; remote `origin` = private `git@github.com:Katko31/company-policy-assistant.git` over SSH. `gh` is installed with a read-only token: it reads PRs and runs, but cannot merge, so the user merges in the web UI. Commit and push only when asked — a commit is not a push. |
 
 ## Known limitations, accepted deliberately
@@ -217,27 +212,17 @@ Each step is a separate session and leaves the app working and verifiable.
   `llm_request_timeout_seconds`. No per-request budget yet; a raised retry count
   is a concurrency change too.
 - **429 backoff ignores `Retry-After`.** Worth honouring under real load.
-- **Telemetry (step 8), details in `app/core/CLAUDE.md`:**
-  - A counter increment before Prometheus' first scrape of its zero (about
-    20 s after a process starts) is invisible to `increase()`. For a single
-    early storage failure, the stored event is the record.
-  - An inbound `traceparent` with the sampled flag off makes that request
-    unsampled: a caller can keep its request out of traces.
-  - Celery logs a failed task's exception message in its own error log. Our
-    tasks raise normalised errors, so this is narrow, but it is outside the
-    span sanitizer.
-- **CI/CD (step 10):**
-  - GHCR keeps every `sha-…` version; there is no retention job. Free private
-    storage is about 500 MB. Delete by hand on the package page, and never an
-    untagged version that a tagged one uses: `latest` is an index whose image
-    and attestation manifests show up as separate untagged versions.
-  - A run takes about 5 minutes: `image` waits for `tests` (2 + 2.5 min).
-    Building and scanning in parallel with `tests`, with only the publish
-    waiting for them, would save about 2 minutes. Not worth the extra job yet.
-  - `main` is protected only by the local pre-push hook; `--no-verify` or a
-    clone without `make hooks` bypasses it.
+- **Telemetry and the frontend** have their own accepted limits, in
+  `app/core/CLAUDE.md` and `frontend/CLAUDE.md`. The one that matters beyond
+  the frontend: **the chat has no memory** — `conversation_id` only groups
+  stored history; retrieval and the model see the current question alone.
+- **GHCR keeps every `sha-…` version**; there is no retention job, and free
+  private storage is about 500 MB. Delete by hand on the package page, never
+  an untagged version a tagged one uses: `latest` is an index whose image and
+  attestation manifests show up as separate untagged versions.
 
 ## Out of scope
 
-No frontend (Swagger UI is enough). No Kafka, Kubernetes or Spark — the
-specification rules them out; event streaming uses Kinesis.
+No Kafka, Kubernetes or Spark — the specification rules them out; event
+streaming uses Kinesis. The frontend stays minimal: no router, no state
+library, no UI kit.

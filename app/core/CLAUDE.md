@@ -17,6 +17,17 @@
   (`tests/unit/test_logging.py`); still avoid reserved names.
 - Never put credentials, full prompts, chunk text or full LLM responses into
   logs or telemetry attributes.
+- **Every error leaves as `ErrorResponse`** (`app/schemas/errors.py`):
+  `register_exception_handlers` also replaces FastAPI's request-validation and
+  Starlette's HTTP handlers, whose bodies echo the input. Routes declare each
+  failure status with `app.api.responses.error_responses`, 422 included
+  whenever they take parameters, and 400 whenever they take a body (FastAPI
+  answers an undecodable body with 400 before validation);
+  `tests/unit/test_openapi_errors.py` enforces it, because the frontend's
+  types are generated from that declaration.
+- **The frontend is served by `app/api/frontend.py`: `GET /` and `/assets`
+  only, never a catch-all mount at `/`** — a mount matches every path fully
+  and stole a wrong-method request from its API route (405 without `Allow`).
 
 ## Telemetry (`telemetry.py`)
 
@@ -89,7 +100,9 @@
   to the model provider, before any span was exported, so the exporter's
   cleaning could not help. Ids and flags still link the API to the worker.
   Not addressed: an inbound `traceparent` with the sampled flag off still
-  makes that request unsampled. One choke point covers instrumentations added later;
+  makes that request unsampled. Also outside the sanitizer: Celery logs a
+  failed task's exception message in its own error log; our tasks raise
+  normalised errors, so this is narrow. One choke point covers instrumentations added later;
   `test_*_spans_carry_no_text` run FastAPI and Celery for real.
 - **Manual spans go through `app/core/tracing.py`** (`span`, `root_span`), never
   `tracer.start_as_current_span` directly: its defaults attach `str(exc)` and a

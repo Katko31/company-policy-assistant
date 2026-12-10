@@ -46,14 +46,32 @@ fail() {
 # documentation is the failure that matters, and the cost of being wrong the
 # other way is six seconds.
 staged=$(git diff --cached --name-only --diff-filter=ACMR)
-if echo "$staged" | grep -qE '\.py$|^pyproject\.toml$|^docker-compose\.yml$|^Dockerfile$|^uv\.lock$|^Makefile$|^\.githooks/|^\.github/|^alembic\.ini$'; then
+if echo "$staged" | grep -qE '\.py$|^pyproject\.toml$|^docker-compose(\.[a-z0-9]+)?\.yml$|^Dockerfile$|^\.dockerignore$|^uv\.lock$|^Makefile$|^\.githooks/|^\.github/|^alembic\.ini$'; then
     touches_code=1
 else
     touches_code=0
 fi
 
+# The frontend has its own checks, which need Node but no database: lint,
+# types, generated API types up to date, build, and the browser tests against
+# a mocked API. Without this, a commit touching only frontend/ was classed as
+# documentation and none of them ran. The full-stack journey (`make e2e`)
+# rebuilds the image and is left to CI.
+check_frontend() {
+    if echo "$staged" | grep -qE '^frontend/'; then
+        echo "${BOLD}pre-commit: commit touches frontend/, running its checks and UI tests${RESET}"
+        if [ ! -d frontend/node_modules ]; then
+            fail "frontend dependencies are not installed: run make fe-install (and make fe-browsers)"
+        fi
+        make fe-check || fail "frontend checks failed"
+        make e2e-ui || fail "frontend UI tests failed"
+    fi
+}
+
+check_frontend
+
 if [ "$touches_code" -eq 0 ]; then
-    echo "${BOLD}pre-commit: documentation-only commit, running checks without the database${RESET}"
+    echo "${BOLD}pre-commit: no backend code in this commit, running checks without the database${RESET}"
     make check || fail "checks failed"
     echo "${GREEN}pre-commit: passed${RESET}"
     exit 0

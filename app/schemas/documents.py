@@ -3,7 +3,9 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
+
+from app.db.models import DocumentStatus
 
 
 class UploadAcceptedResponse(BaseModel):
@@ -16,7 +18,7 @@ class UploadAcceptedResponse(BaseModel):
 
     document_id: uuid.UUID = Field(description="Identifier to poll for progress")
     filename: str
-    status: str = Field(description="Always 'pending' at this point")
+    status: DocumentStatus = Field(description="Always 'pending' at this point")
     status_url: str = Field(description="Where to poll for the outcome")
 
 
@@ -25,7 +27,7 @@ class DocumentStatusResponse(BaseModel):
 
     document_id: uuid.UUID
     filename: str
-    status: str = Field(description="pending, processing, ready or failed")
+    status: DocumentStatus
     chunk_count: int = Field(description="Indexed passages; 0 until processing completes")
     created_at: datetime
     failure_reason: str | None = Field(
@@ -35,16 +37,22 @@ class DocumentStatusResponse(BaseModel):
 
 
 class DocumentSummary(BaseModel):
-    """A document as listed to the client."""
+    """A document as listed to the client.
 
-    model_config = ConfigDict(from_attributes=True)
+    Carries `failure_reason` like the single-document response, so a list can
+    say why a document failed without one more request per failed row.
+    """
 
     id: uuid.UUID
     filename: str
     content_type: str
-    status: str
+    status: DocumentStatus
     chunk_count: int
     created_at: datetime
+    failure_reason: str | None = Field(
+        default=None,
+        description="Why processing failed. Present only for failed documents.",
+    )
 
 
 class DocumentListResponse(BaseModel):

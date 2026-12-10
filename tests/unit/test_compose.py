@@ -7,6 +7,7 @@ profile the API once had no access to the consumer's volume and answered
 """
 
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -135,3 +136,62 @@ def test_mounted_configuration_exists() -> None:
             source = str(volume).split(":", 1)[0]
             if source.startswith("./"):
                 assert (ROOT / source).exists(), (name, source)
+
+
+def test_browser_journey_never_reaches_a_billed_provider() -> None:
+    # `make e2e` uploads and asks through containers whose env_file is .env,
+    # which may select OpenAI. The override's `environment` wins over it; both
+    # services need it, or the question and the document are embedded by
+    # different providers and retrieval finds nothing.
+    override = _e2e_override()
+
+    for name in ("app", "worker"):
+        assert override["services"][name]["environment"]["LLM_PROVIDER"] == "fake", name
+
+
+def test_browser_journey_runs_in_its_own_project() -> None:
+    # Volumes and the network are scoped by the project name; fixed container
+    # names and host ports are not, and would make the run replace the
+    # development containers. Every service the run starts must drop them.
+    override = _e2e_override()
+    compose = yaml.safe_load(COMPOSE.read_text())
+    started = {"postgres", "redis", "localstack", "migrate", "app", "worker"}
+
+    for name in started:
+        if "container_name" in compose["services"][name]:
+            assert name in override["services"], name
+            assert "container_name" in override["services"][name], name
+    for name in started - {"app"}:
+        if "ports" in compose["services"][name]:
+            assert "ports" in override["services"].get(name, {}), name
+
+    # Docker chooses the port, so concurrent runs cannot collide on it.
+    assert override["services"]["app"]["ports"] == ["127.0.0.1::8000"]
+
+    makefile = (COMPOSE.parent / "Makefile").read_text()
+    assert "docker compose -p $(E2E_PROJECT)" in makefile
+    assert "E2E_PROJECT ?= policy-e2e-$(E2E_RUN)" in makefile
+    assert "-f docker-compose.yml -f docker-compose.e2e.yml" in makefile
+    assert "down -v" in makefile
+
+
+def _e2e_override() -> dict[str, Any]:
+    # The override uses Compose's !reset and !override tags, which plain YAML
+    # does not know: read them as their values.
+    class Loader(yaml.SafeLoader):
+        pass
+
+    def tagged(loader: yaml.SafeLoader, node: yaml.Node) -> Any:
+        if isinstance(node, yaml.SequenceNode):
+            return loader.construct_sequence(node)
+        if isinstance(node, yaml.MappingNode):
+            return loader.construct_mapping(node)
+        return loader.construct_scalar(node)
+
+    Loader.add_constructor("!reset", tagged)
+    Loader.add_constructor("!override", tagged)
+    loaded: dict[str, Any] = yaml.load(
+        (COMPOSE.parent / "docker-compose.e2e.yml").read_text(),
+        Loader=Loader,  # noqa: S506
+    )
+    return loaded

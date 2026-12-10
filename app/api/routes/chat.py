@@ -8,6 +8,7 @@ what makes an answer acceptable -- lives in the guardrails.
 from fastapi import APIRouter, status
 
 from app.api.dependencies import RagServiceDep
+from app.api.responses import INVALID_REQUEST, MALFORMED_BODY, error_responses
 from app.core.logging import get_logger
 from app.schemas.chat import ChatRequest, ChatResponse, Source
 
@@ -21,11 +22,15 @@ router = APIRouter(prefix="/api/v1", tags=["chat"])
     response_model=ChatResponse,
     status_code=status.HTTP_200_OK,
     summary="Ask a question about company policy",
-    responses={
-        422: {"description": "The question was rejected by the input guardrails"},
-        502: {"description": "The language model is unavailable"},
-        504: {"description": "The language model did not respond in time"},
-    },
+    responses=error_responses(
+        {
+            400: MALFORMED_BODY,
+            422: f"The question was rejected by the input guardrails. {INVALID_REQUEST}",
+            429: "The language model is rate limiting this service; retry later",
+            502: "The language model is unavailable",
+            504: "The language model did not respond in time",
+        }
+    ),
 )
 async def chat(request: ChatRequest, service: RagServiceDep) -> ChatResponse:
     """Answer a policy question from the indexed documents.

@@ -1,6 +1,7 @@
 .DEFAULT_GOAL := help
 .PHONY: help install hooks dev worker worker-status beat sweep consumer seed lint lint-imports format typecheck test test-integration check check-all check-provider check-migrations smoke smoke-check env require-env \
-        up up-all up-obs down logs psql dashboard migrate migrate-down migration reset-db
+        up up-all up-obs down logs psql dashboard migrate migrate-down migration reset-db \
+        api-types fe-install fe-dev fe-check fe-format fe-browsers e2e-ui e2e
 
 help:  ## Show available commands
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -114,6 +115,10 @@ seed:  ## Upload sample_data/ through the API and wait until searchable (needs d
 dashboard:  ## Regenerate the Grafana dashboard JSON from scripts/build_dashboard.py
 	uv run python -m scripts.build_dashboard
 
+api-types:  ## Regenerate frontend/openapi.json and the TypeScript API types from the application
+	uv run python -m scripts.export_openapi
+	cd frontend && npm run --silent api-types
+
 check-provider:  ## Verify the LLM provider with one real embedding and chat call (billed, under a cent; never prints the key)
 	uv run python -m scripts.check_provider
 
@@ -144,6 +149,64 @@ check: lint typecheck lint-imports test  ## Full check: style, types, boundaries
 
 check-all: lint typecheck lint-imports  ## Full check; integration tests must run, not skip
 	uv run pytest --require-db --require-localstack
+
+# --- Frontend (frontend/, Node from frontend/.nvmrc) ---
+# npm ci installs exactly what package-lock.json records and fails if the lock
+# and package.json disagree; npm install would quietly update the lock.
+
+fe-install:  ## Install the frontend dependencies exactly as locked
+	cd frontend && npm ci --no-fund --no-audit
+
+fe-dev:  ## Run the frontend dev server on :5173, proxying the API to :8000 (needs make dev)
+	cd frontend && npm run dev
+
+fe-check:  ## Frontend: ESLint, Prettier, TypeScript, generated API types up to date, build
+	cd frontend && npm run --silent check
+
+fe-format:  ## Format the frontend code
+	cd frontend && npm run --silent format
+
+# Chromium at the build this Playwright version expects. In CI (CI=true) also
+# the system libraries it needs; a desktop that runs a browser has them.
+fe-browsers:  ## Install the Chromium build Playwright uses (once per Playwright version)
+	cd frontend && npx playwright install $(if $(CI),--with-deps) chromium
+
+e2e-ui:  ## Browser tests of the page with a mocked API (no backend; builds and previews the page)
+	cd frontend && npm run --silent test:ui
+
+# A separate Compose project with its own database, queue and volumes
+# (docker-compose.e2e.yml explains the isolation), deleted afterwards whatever
+# the outcome. The development stack is never touched.
+#
+# Every run is its own project, and Docker picks a free loopback port for its
+# API: two runs at once share nothing, and the end of one cannot delete the
+# other's containers. The browser and the readiness check get the same
+# address, read back from Docker. The result is the test's, or the cleanup's
+# when the test passed: a run that leaves a stack behind is not a success.
+# Ctrl-C cleans up too. E2E_KEEP=1 leaves the stack up for inspection.
+E2E_RUN := $(shell od -An -N4 -tx4 /dev/urandom | tr -d ' \n')
+E2E_PROJECT ?= policy-e2e-$(E2E_RUN)
+
+e2e: require-env  ## Browser journey against a throwaway full stack (own project and port, fake provider)
+	@compose="docker compose -p $(E2E_PROJECT) -f docker-compose.yml -f docker-compose.e2e.yml --profile full"; \
+	cleanup() { \
+		if [ -n "$(E2E_KEEP)" ]; then echo "e2e: kept $(E2E_PROJECT); remove with: $$compose down -v"; return 0; fi; \
+		$$compose down -v --remove-orphans; \
+	}; \
+	trap 'cleanup; exit 130' INT TERM; \
+	echo "e2e: project $(E2E_PROJECT)"; \
+	$$compose up -d --build localstack app worker \
+		&& url="http://$$($$compose port app 8000)" \
+		&& echo "e2e: API at $$url" \
+		&& $(MAKE) --no-print-directory smoke-check SMOKE_URL=$$url/health SMOKE_PAGE_URL=$$url/ \
+		&& (cd frontend && E2E_BASE_URL=$$url E2E_OUTPUT_DIR=test-results/$(E2E_PROJECT) npm run --silent test:e2e); \
+	status=$$?; \
+	trap - INT TERM; \
+	if [ $$status -ne 0 ]; then $$compose logs --no-color --tail=200; fi; \
+	cleanup; cleaned=$$?; \
+	if [ $$cleaned -ne 0 ]; then echo "e2e: could not remove $(E2E_PROJECT) (exit $$cleaned); check docker compose ls"; fi; \
+	if [ $$status -ne 0 ]; then exit $$status; fi; \
+	exit $$cleaned
 
 # Catches a broken downgrade() before anyone needs it to roll back. Runs on a
 # throwaway database created inside the local container and dropped afterwards,
@@ -176,6 +239,9 @@ check-migrations:  ## Upgrade, downgrade to base, upgrade again, on a throwaway 
 # event_stream "not_configured", which proves nothing about Kinesis.
 # Takes port 8000: stop `make dev` first.
 SMOKE_URL ?= http://127.0.0.1:8000/health
+# The image must also serve the frontend: the API starts without a build (it
+# logs a warning), so only a request for the page proves the build is there.
+SMOKE_PAGE_URL ?= http://127.0.0.1:8000/
 SMOKE_ATTEMPTS ?= 60
 SMOKE_COMPONENTS := database event_stream
 
@@ -183,11 +249,14 @@ smoke: require-env  ## Build the image, start the full stack, require /health al
 	docker compose --profile full up -d --build localstack app
 	@$(MAKE) --no-print-directory smoke-check
 
-smoke-check:  ## Poll /health until database and event_stream are both ok (bounded)
+smoke-check:  ## Poll /health until database and event_stream are ok (bounded), then require the page
 	@for i in $$(seq 1 $(SMOKE_ATTEMPTS)); do \
 		body=$$(curl -fsS --max-time 5 "$(SMOKE_URL)" 2>/dev/null) \
 			&& echo "$$body" | python3 -I -c 'import json, sys; c = json.load(sys.stdin)["components"]; sys.exit(0 if all(c.get(n) == "ok" for n in sys.argv[1:]) else 1)' $(SMOKE_COMPONENTS) \
-			&& { echo "smoke: $$body"; exit 0; }; \
+			&& { echo "smoke: $$body"; ok=1; break; }; \
 		sleep 2; \
 	done; \
-	echo "smoke: $(SMOKE_URL) never reported $(SMOKE_COMPONENTS) ok (last: $$body)"; exit 1
+	[ -n "$$ok" ] || { echo "smoke: $(SMOKE_URL) never reported $(SMOKE_COMPONENTS) ok (last: $$body)"; exit 1; }; \
+	curl -fsS --max-time 5 "$(SMOKE_PAGE_URL)" | grep -q '<div id="root"></div>' \
+		|| { echo "smoke: $(SMOKE_PAGE_URL) did not serve the frontend page"; exit 1; }; \
+	echo "smoke: $(SMOKE_PAGE_URL) serves the frontend"

@@ -1,0 +1,42 @@
+# The stack for `make e2e`: the browser journey runs against the full service
+# in containers, as its own Compose project (`-p policy-e2e`), never inside
+# the development stack.
+#
+# Isolation. Named volumes and the network are scoped by project name, so the
+# database, the uploads volume and the queue are fresh and private to the run;
+# `make e2e` deletes them afterwards. What the project name does not scope is
+# set in docker-compose.yml by hand: fixed container names and host ports.
+# They are reset here (`!reset`, `!override`, Compose >= 2.24), otherwise the
+# run would replace the development containers -- which is what an earlier
+# version did, leaving the developer's API and worker on the fake provider
+# and the test document in their database. Only the API is published, on a
+# loopback port Docker chooses, so concurrent runs never collide; `make e2e`
+# reads it back with `docker compose port`.
+#
+# Provider. `environment` wins over `env_file`, so the fake provider holds
+# whatever .env selects. The worker embeds the document and the API embeds
+# the question: both must use it, or retrieval compares different spaces.
+services:
+  postgres:
+    container_name: !reset null
+    ports: !reset []
+  redis:
+    container_name: !reset null
+    ports: !reset []
+  localstack:
+    container_name: !reset null
+    ports: !reset []
+  migrate:
+    container_name: !reset null
+    environment:
+      LLM_PROVIDER: fake
+  app:
+    container_name: !reset null
+    ports: !override
+      - "127.0.0.1::8000"
+    environment:
+      LLM_PROVIDER: fake
+  worker:
+    container_name: !reset null
+    environment:
+      LLM_PROVIDER: fake

@@ -1,8 +1,10 @@
-# Never let secrets or local state into the build context.
-.env
-.env.*
+# Never let secrets or local state into the build context. `**/` because a
+# bare `.env` matches only the root of the context, and frontend/.env.local is
+# where Vite looks for local settings.
+**/.env
+**/.env.*
 !.env.example
-secrets/
+**/secrets/
 
 .venv/
 __pycache__/
@@ -25,3 +27,8 @@ tests/
 *.md
 !README.md
 description.odt
+
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+frontend/.env.*

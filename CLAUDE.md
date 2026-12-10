@@ -18,15 +18,16 @@ specification: `description.odt`; README's status table lists the steps.
 ## Where things stand
 
 Steps 1–11 are done, each in its own session, leaving the app working and
-verifiable, and each audited by Codex. Steps 1–10 are merged into
-`origin/main`; step 11 (frontend and Playwright) is on `feat/frontend`,
-waiting for its PR. What was verified, and the incidents behind the rules:
-`docs/history.md`.
+verifiable, and each audited by Codex. Steps 1–11 are merged into
+`origin/main` (step 11, frontend and Playwright, as PR #4). What was verified,
+and the incidents behind the rules: `docs/history.md`.
 
 - The step 8 audit's fourth-round fixes (propagation, exemplars) were never
   re-audited on their own.
-- **Next: merge step 11, then the LangChain work, in a new branch, not
-  `main`.** The user leads it;
+- **In progress: step 12, Terraform against LocalStack, on `feat/terraform`.**
+  No AWS account: every resource is applied to LocalStack only.
+- **Then: citation footnotes, then the LangChain work, each in its own
+  branch, not `main`.** The user leads the LangChain work;
   read `docs/interview/refactoring-plan.ru.md` (local only, git-excluded) first,
   and do not create the branch until asked.
 
@@ -50,6 +51,7 @@ changing code in an area, make sure its file is loaded** (read it if not).
 | Kinesis consumer, Parquet | `consumer/CLAUDE.md` |
 | Skips, isolation, fixtures | `tests/CLAUDE.md` |
 | Frontend, generated API types, Playwright, `make e2e` | `frontend/CLAUDE.md` |
+| Terraform, LocalStack resources, `make tf-*` | `infra/CLAUDE.md` |
 
 ## Conventions
 
@@ -100,6 +102,9 @@ once, kept here so they are never out of view.
 - **The browser gets only generated API types, shape-checked responses and
   text.** No hand-written API type, no `dangerouslySetInnerHTML`; every error
   is an `ErrorResponse` declared on its route. (`frontend`, `app/core`)
+- **Terraform never reaches a real AWS account.** Every service used has a
+  LocalStack endpoint override; the Compose service has no `env_file` and
+  dummy credentials. A plan right after `make up` changes nothing. (`infra`)
 - **Browser tests never touch the development stack.** UI tests mock every
   call; `make e2e` runs in its own throwaway Compose project with the fake
   provider forced. (`frontend`)
@@ -116,6 +121,7 @@ once, kept here so they are never out of view.
 | GitHub Actions | `checks` (+ `fe-check`), `tests` (`check-all`, `check-migrations`, `smoke`, which requires the page), `e2e` (`e2e-ui`, `e2e`), `image` (Trivy, GHCR publish on `main`/tags; waits for the other three). Calls make targets only; no secrets; actions pinned to SHAs. | `.github/workflows/ci.yml`, `.github/dependabot.yml` |
 | ESLint, `tsc --strict`, openapi-typescript `--check` | Type-checked lint rules, `dangerouslySetInnerHTML` banned, generated API types up to date. | `frontend/eslint.config.js`, `make fe-check` |
 | OpenAPI tests | The committed `openapi.json` matches the app; every failure status declares `ErrorResponse`; routes with a body declare 400 and 422. | `tests/unit/test_openapi_*.py` |
+| Terraform checks | `make tf-check`: fmt, validate (lock file read-only), TFLint (all bundled rules), Trivy config scan. `make tf-drift`: a second plan after `make up` is empty. Both in the hook and CI. | `infra/terraform/`, `Makefile` |
 | ruff `TID251` | Bans `opentelemetry.sdk`, `.exporter` and `.instrumentation` outside `app/core/telemetry.py` (import-linter cannot forbid submodules of an external package). | `pyproject.toml` |
 
 - **The hook delegates to `make`, never copies it** (a copy drifted within a
@@ -134,7 +140,7 @@ once, kept here so they are never out of view.
 make install        # create .venv, install dependencies, activate git hooks
 make hooks          # activate git hooks alone (needed once per clone)
 make env            # create .env from the template
-make up             # start PostgreSQL, Redis and LocalStack, wait until healthy
+make up             # start PostgreSQL, Redis, LocalStack; apply Terraform to it
 make migrate        # apply migrations
 
 make dev            # API on :8000
@@ -162,6 +168,11 @@ make fe-check       # ESLint, Prettier, TypeScript, API types up to date, build
 make api-types      # regenerate frontend/openapi.json and the TypeScript types
 make e2e-ui         # Playwright against the built page, API mocked
 make e2e            # Playwright journey on a throwaway full stack (fake provider)
+
+make tf-check       # Terraform fmt, validate, TFLint, Trivy (Docker images)
+make tf-plan        # what Terraform would change in LocalStack
+make tf-apply       # apply to LocalStack, asking first
+make tf-drift       # fail if LocalStack differs from the code
 ```
 
 Running locally takes **four processes**: `make dev`, `make worker`,

@@ -20,6 +20,13 @@ updates:
       python:
         patterns: ["*"]
 
+  # The AWS provider. The update rewrites .terraform.lock.hcl, and CI's
+  # `make up` applies the result to LocalStack.
+  - package-ecosystem: terraform
+    directory: /infra/terraform/envs/local
+    schedule:
+      interval: weekly
+
   - package-ecosystem: docker
     directory: /
     schedule:

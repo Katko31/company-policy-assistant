@@ -38,10 +38,10 @@ imports OpenAI, AWS, Celery or Redis SDKs.
   on the flush-interval await and a local list dies with the task.
 - **`PutRecords` fails two ways:** it raises, or returns 200 with per-record
   `ErrorCode`s. Retry only refused records; resending the batch duplicates.
-- **The stream is infrastructure**, created by `infra/localstack/create-stream.sh`,
-  never by the application. Compose takes `AWS_REGION` and
-  `KINESIS_STREAM_NAME` from `.env` with no fallback, so it cannot create the
-  stream where the API does not look.
+- **The stream is infrastructure**, created by Terraform (`infra/terraform`,
+  see `infra/CLAUDE.md`), never by the application. Compose passes
+  `AWS_REGION` and `KINESIS_STREAM_NAME` from `.env` with no fallback, so it
+  cannot create the stream where the API does not look.
 - An unreachable stream makes `/health` report `degraded` with 200, not 503.
 - The LocalStack image is **pinned** (`4.9`): from 2026 `latest` requires an
   account token.

@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install hooks dev worker worker-status beat sweep consumer seed lint lint-imports format typecheck test test-integration check check-all check-provider env require-env \
+.PHONY: help install hooks dev worker worker-status beat sweep consumer seed lint lint-imports format typecheck test test-integration check check-all check-provider check-migrations smoke env require-env \
         up up-all up-obs down logs psql dashboard migrate migrate-down migration reset-db
 
 help:  ## Show available commands
@@ -119,9 +119,10 @@ check-provider:  ## Verify the LLM provider with one real embedding and chat cal
 
 # --- Quality ---
 
-lint:  ## Check style and catch common mistakes
+lint:  ## Check style, catch common mistakes, validate the GitHub Actions workflows
 	uv run ruff check .
 	uv run ruff format --check .
+	uv run actionlint
 
 format:  ## Format the code
 	uv run ruff format .
@@ -143,3 +144,25 @@ check: lint typecheck lint-imports test  ## Full check: style, types, boundaries
 
 check-all: lint typecheck lint-imports  ## Full check; integration tests must run, not skip
 	uv run pytest --require-db --require-localstack
+
+# Destructive: drops every table, then rebuilds the schema. Catches a broken
+# downgrade() before anyone needs it to roll back. Restore samples: make seed.
+check-migrations:  ## Downgrade to base and upgrade to head again (DROPS ALL DATA)
+	uv run alembic downgrade base
+	uv run alembic upgrade head
+
+# Builds the image and starts the `full` profile, then waits for /health to
+# report every component ok -- database and event stream reached from inside
+# the compose network, through the image that would be shipped. Bounded, so a
+# broken image fails instead of hanging. Takes port 8000: stop `make dev` first.
+SMOKE_URL := http://127.0.0.1:8000/health
+
+smoke: require-env  ## Build the image, start the full stack, check /health
+	docker compose --profile full up -d --build localstack app
+	@for i in $$(seq 1 60); do \
+		body=$$(curl -fsS "$(SMOKE_URL)" 2>/dev/null) \
+			&& echo "$$body" | grep -q '"status":"ok"' \
+			&& { echo "smoke: $$body"; exit 0; }; \
+		sleep 2; \
+	done; \
+	echo "smoke: $(SMOKE_URL) never reported ok (last: $$body)"; exit 1

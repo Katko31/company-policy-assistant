@@ -1,0 +1,151 @@
+# CI/CD: checks, integration tests, image build, scan and publish.
+#
+# Every step calls a make target, never a copy of its commands -- the same rule
+# as .githooks/pre-commit, whose earlier copy drifted from the Makefile within a
+# day. CI is the hook made unskippable: `--no-verify` and a clone without
+# `make hooks` both bypass the hook, neither bypasses this.
+#
+# No secrets: tests run with LLM_PROVIDER=fake and .env comes from
+# .env.example (`make env`). The only credential is the built-in GITHUB_TOKEN,
+# granted packages:write on the job that publishes and nowhere else.
+#
+# Third-party actions are pinned to full commit SHAs, because a tag can be
+# moved to different code after review; Dependabot keeps the pins current.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A newer push to a PR makes the older run worthless; a run on main or a tag
+  # is a publish and must never be cancelled halfway.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_VERSION: "0.10.4"
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  checks:
+    name: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install dependencies
+        run: uv sync --frozen
+      - name: Lint (ruff, workflow files)
+        run: make lint
+      - name: Typecheck
+        run: make typecheck
+      - name: Architectural boundaries
+        run: make lint-imports
+
+  tests:
+    name: tests
+    runs-on: ubuntu-24.04
+    # `make up` waits for container health without a bound; this is the bound.
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install dependencies
+        run: uv sync --frozen
+      - name: Create .env from the template (placeholders only)
+        run: make env
+      - name: Start PostgreSQL, Redis and LocalStack
+        run: make up
+      - name: Apply migrations
+        run: make migrate
+      # --require-db and --require-localstack: a skipped integration test is a
+      # failure here, never a quiet green run.
+      - name: Full check with integration tests
+        run: make check-all
+      - name: Migration round trip (downgrade to base, upgrade to head)
+        run: make check-migrations
+      - name: Full-stack smoke test from the built image
+        run: make smoke
+      - name: Container logs
+        if: failure()
+        run: docker compose --profile full logs --no-color --tail=200
+
+  image:
+    name: image
+    needs: [checks, tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=sha,format=short
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+      # Built into the local daemon first, so the scan sees exactly the image
+      # that is pushed next (the push reuses every layer from the cache).
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          push: false
+          provenance: false
+          tags: ${{ env.IMAGE }}:scan
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Scan for vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}:scan
+          severity: CRITICAL,HIGH
+          # Fail on what an update can fix; an unfixed CVE in the base image
+          # cannot be acted on and would only teach everyone to ignore red.
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Log in to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish
+        if: github.event_name == 'push'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          provenance: mode=max
+          sbom: true

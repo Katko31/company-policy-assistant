@@ -48,6 +48,7 @@ dev = [
     "import-linter>=2.1",
     "types-aiobotocore[kinesis]>=2.25,<2.26",
     "pyyaml>=6.0",
+    "actionlint-py>=1.7.12.25",
 ]
 
 [tool.ruff]

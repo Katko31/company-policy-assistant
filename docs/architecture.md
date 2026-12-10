@@ -61,8 +61,9 @@ sequenceDiagram
 
     U->>API: POST /api/v1/documents/upload
     API->>API: check type, enforce size limit while reading
+    API->>DB: insert document (PENDING)
     API->>FS: stage the bytes
-    API->>DB: insert document (PENDING), commit
+    API->>DB: commit
     API->>Q: queue ingest_document
     alt queueing failed
         API->>DB: delete the document
@@ -73,18 +74,21 @@ sequenceDiagram
     end
 
     Q->>W: ingest_document(id, path)
-    W->>DB: claim: PROCESSING, commit
     W->>FS: read the staged file
+    W->>DB: claim: PROCESSING, commit
     W->>W: extract text (PDF, TXT, or CSV through Polars), chunk
     W->>AI: embed chunks (retries, no transaction open)
     W->>DB: delete old chunks, insert new ones, READY, commit
     W->>FS: delete the staged file
 
-    loop until READY or FAILED
-        U->>API: GET /api/v1/documents/{id}
-        API-->>U: status
+    loop while any document is PENDING or PROCESSING
+        U->>API: GET /api/v1/documents?limit=100
+        API-->>U: documents with their status
     end
 ```
+
+The page polls the document list. API clients can poll the single document
+instead, at the status URL the `202` returns (`GET /api/v1/documents/{id}`).
 
 The task is safe to run twice: it replaces the document's chunks rather than
 appending, because the broker may deliver it again.
@@ -119,7 +123,10 @@ time limit, so a slow document is never mistaken for a lost one.
 
 The model is called only when retrieval found something worth grounding an
 answer in, and the database transaction is committed before the call.
-Exactly one analytics event leaves for every request, failures included.
+Every request that reaches the service hands exactly one event to the
+publisher, failures included. A body that fails schema validation (a missing
+or mistyped field) is refused with `422` by FastAPI before that, without an
+event.
 
 ```mermaid
 sequenceDiagram
@@ -133,7 +140,7 @@ sequenceDiagram
 
     U->>API: POST /api/v1/chat {question}
     API->>API: input guardrails: length, prompt-injection patterns
-    alt rejected
+    break question rejected
         API->>P: event: rejected
         API-->>U: 422
     end
@@ -171,14 +178,20 @@ flowchart LR
     stream[["<b>Kinesis stream</b><br/>rag-application-events"]]
     consumer["<b>Consumer</b><br/>GetRecords per shard<br/>validate, skip poison records<br/>drop duplicates by event_id<br/>write Parquet, temp then rename<br/>checkpoint after the write"]
     files[/"<b>events volume</b><br/>date=YYYY-MM-DD/"/]
-    summary["<b>GET /analytics/summary</b><br/>list the window's dates<br/>Polars lazy scan<br/>rates, p95 latency, tokens,<br/>retries, 429s, by model"]
+    summary["<b>GET /api/v1/analytics/summary</b><br/>list the window's dates<br/>Polars lazy scan<br/>rates, p95 latency, tokens,<br/>retries, 429s, by model"]
 
     api --> stream --> consumer --> files --> summary
 ```
 
-Delivery is at least once on both sides of the stream; the `event_id` check
-makes it effectively once. A missing or unreadable directory is a `503` or a
-warning, never a report of zero requests.
+Publishing is best effort, so that it can never slow down or fail a request:
+an event is lost, and counted as dropped, when the buffer is full, when its
+batch runs out of attempts, or when the process stops before it is sent.
+From the stream onwards delivery is at least once: the consumer checkpoints
+only after the Parquet write, and the `event_id` check keeps a record read
+twice from being stored twice.
+
+If the events directory does not exist, the summary is empty and a warning is
+logged; a directory or file that exists but cannot be read is a `503`.
 
 ## Observability
 
@@ -219,4 +232,7 @@ flowchart LR
     image["image<br/>build, Trivy scan"] -->|"main or v* tag"| ghcr[("GHCR")]
 ```
 
-`main` changes only through a pull request with all four jobs green.
+By convention `main` changes only through a pull request with all four jobs
+green. The `pre-push` hook refuses a direct push locally; on the server, a
+GitHub ruleset can enforce it only once the repository is public, since the
+free plan does not apply rulesets to private repositories.

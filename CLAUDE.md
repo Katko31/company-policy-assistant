@@ -112,7 +112,7 @@ once, kept here so they are never out of view.
 | Mechanism | What it does | Where |
 |---|---|---|
 | Git pre-commit hook | Runs `make check`; for commits touching code, starts infrastructure (`make up`) and runs `make check-all` so integration and LocalStack tests run for real. Without Docker a code commit is refused. Commits touching `frontend/` also run `make fe-check` and `make e2e-ui`. | `.githooks/pre-commit`, activated by `make hooks` |
-| Git pre-push hook | Refuses a push to `main` (and its deletion): `main` changes only through a PR. Mirrors a GitHub ruleset, which the free plan enforces only on a public repository; it guarded `main` alone while the repository was private, and still stops the push locally, before GitHub does. | `.githooks/pre-push`, activated by `make hooks` |
+| Git pre-push hook | Refuses a push to `main` (and its deletion): `main` changes only through a PR. The only guard while the repository is private: the free plan applies GitHub rulesets to public repositories only. After going public, confirm on GitHub that a ruleset requiring a PR and green checks is active. | `.githooks/pre-push`, activated by `make hooks` |
 | Claude `PreToolUse` hook | Blocks `git commit` when `core.hooksPath` is unset. | `.claude/settings.json` |
 | Claude `PostToolUse` hook | Runs `ruff format` and `ruff check --fix` on edited `.py` files. | `.claude/settings.json` |
 | import-linter | Layer rules as three `forbidden` contracts. | `pyproject.toml` |

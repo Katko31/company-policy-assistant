@@ -127,11 +127,12 @@ targets as the hook:
 | `e2e` | `make e2e-ui` (18 browser tests, API mocked), `make e2e` (upload → indexing → cited answer on a throwaway stack); traces and the HTML report are kept as an artifact on failure |
 | `image` | after the other three: builds the image, scans it with Trivy (fixable CRITICAL/HIGH fail), and on `main` or a tag publishes it to GHCR |
 
-`main` accepts changes only through a pull request with all four jobs green,
-enforced by a GitHub ruleset. A `pre-push` hook (`.githooks/pre-push`,
-activated by `make hooks`) refuses a push to `main` locally as well: it was
-the only guard while the repository was private, since the free plan enforces
-rulesets on public repositories only.
+By convention `main` changes only through a pull request with all four jobs
+green. A `pre-push` hook (`.githooks/pre-push`, activated by `make hooks`)
+refuses a push to `main` locally; bypass deliberately with
+`git push --no-verify`. On the server, a GitHub ruleset can enforce the same
+only on a public repository: the free plan does not apply rulesets to private
+ones.
 CI holds no secrets: tests use `LLM_PROVIDER=fake`, and `.env` comes from
 `.env.example`. Dependabot proposes weekly updates for actions, Python
 packages, the Terraform AWS provider and the base image, and each one goes through the same pipeline.

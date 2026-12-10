@@ -5,7 +5,7 @@
 # The frontend is built in its own stage: Node and node_modules never reach the
 # shipped image, only the static files in dist/. `npm run build` type-checks
 # before bundling, so a type error fails the image build too.
-FROM node:22-slim AS frontend
+FROM node:25-slim AS frontend
 
 WORKDIR /frontend
 

@@ -165,8 +165,12 @@ def test_browser_journey_runs_in_its_own_project() -> None:
         if "ports" in compose["services"][name]:
             assert "ports" in override["services"].get(name, {}), name
 
+    # Docker chooses the port, so concurrent runs cannot collide on it.
+    assert override["services"]["app"]["ports"] == ["127.0.0.1::8000"]
+
     makefile = (COMPOSE.parent / "Makefile").read_text()
     assert "docker compose -p $(E2E_PROJECT)" in makefile
+    assert "E2E_PROJECT ?= policy-e2e-$(E2E_RUN)" in makefile
     assert "-f docker-compose.yml -f docker-compose.e2e.yml" in makefile
     assert "down -v" in makefile
 

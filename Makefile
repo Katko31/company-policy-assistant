@@ -176,24 +176,37 @@ e2e-ui:  ## Browser tests of the page with a mocked API (no backend; builds and 
 
 # A separate Compose project with its own database, queue and volumes
 # (docker-compose.e2e.yml explains the isolation), deleted afterwards whatever
-# the outcome. The development stack is never touched. The browser and the
-# readiness check are given the same address, so the test cannot drift to
-# another API. E2E_KEEP=1 leaves the stack up for inspection.
-E2E_PROJECT := policy-e2e
-E2E_PORT ?= 8100
-E2E_URL := http://127.0.0.1:$(E2E_PORT)
-E2E_COMPOSE := E2E_PORT=$(E2E_PORT) docker compose -p $(E2E_PROJECT) \
-	-f docker-compose.yml -f docker-compose.e2e.yml --profile full
+# the outcome. The development stack is never touched.
+#
+# Every run is its own project, and Docker picks a free loopback port for its
+# API: two runs at once share nothing, and the end of one cannot delete the
+# other's containers. The browser and the readiness check get the same
+# address, read back from Docker. The result is the test's, or the cleanup's
+# when the test passed: a run that leaves a stack behind is not a success.
+# Ctrl-C cleans up too. E2E_KEEP=1 leaves the stack up for inspection.
+E2E_RUN := $(shell od -An -N4 -tx4 /dev/urandom | tr -d ' \n')
+E2E_PROJECT ?= policy-e2e-$(E2E_RUN)
 
-e2e: require-env  ## Browser journey against a throwaway full stack (own project, fake provider, :8100)
-	@$(E2E_COMPOSE) up -d --build localstack app worker \
-		&& $(MAKE) --no-print-directory smoke-check \
-			SMOKE_URL=$(E2E_URL)/health SMOKE_PAGE_URL=$(E2E_URL)/ \
-		&& (cd frontend && E2E_BASE_URL=$(E2E_URL) npm run --silent test:e2e); \
+e2e: require-env  ## Browser journey against a throwaway full stack (own project and port, fake provider)
+	@compose="docker compose -p $(E2E_PROJECT) -f docker-compose.yml -f docker-compose.e2e.yml --profile full"; \
+	cleanup() { \
+		if [ -n "$(E2E_KEEP)" ]; then echo "e2e: kept $(E2E_PROJECT); remove with: $$compose down -v"; return 0; fi; \
+		$$compose down -v --remove-orphans; \
+	}; \
+	trap 'cleanup; exit 130' INT TERM; \
+	echo "e2e: project $(E2E_PROJECT)"; \
+	$$compose up -d --build localstack app worker \
+		&& url="http://$$($$compose port app 8000)" \
+		&& echo "e2e: API at $$url" \
+		&& $(MAKE) --no-print-directory smoke-check SMOKE_URL=$$url/health SMOKE_PAGE_URL=$$url/ \
+		&& (cd frontend && E2E_BASE_URL=$$url E2E_OUTPUT_DIR=test-results/$(E2E_PROJECT) npm run --silent test:e2e); \
 	status=$$?; \
-	if [ $$status -ne 0 ]; then $(E2E_COMPOSE) logs --no-color --tail=200; fi; \
-	if [ -z "$(E2E_KEEP)" ]; then $(E2E_COMPOSE) down -v --remove-orphans; fi; \
-	exit $$status
+	trap - INT TERM; \
+	if [ $$status -ne 0 ]; then $$compose logs --no-color --tail=200; fi; \
+	cleanup; cleaned=$$?; \
+	if [ $$cleaned -ne 0 ]; then echo "e2e: could not remove $(E2E_PROJECT) (exit $$cleaned); check docker compose ls"; fi; \
+	if [ $$status -ne 0 ]; then exit $$status; fi; \
+	exit $$cleaned
 
 # Catches a broken downgrade() before anyone needs it to roll back. Runs on a
 # throwaway database created inside the local container and dropped afterwards,

@@ -9,8 +9,9 @@
 # They are reset here (`!reset`, `!override`, Compose >= 2.24), otherwise the
 # run would replace the development containers -- which is what an earlier
 # version did, leaving the developer's API and worker on the fake provider
-# and the test document in their database. Only the API is published, on
-# loopback, at the port the Makefile and Playwright both read (E2E_PORT).
+# and the test document in their database. Only the API is published, on a
+# loopback port Docker chooses, so concurrent runs never collide; `make e2e`
+# reads it back with `docker compose port`.
 #
 # Provider. `environment` wins over `env_file`, so the fake provider holds
 # whatever .env selects. The worker embeds the document and the API embeds
@@ -32,7 +33,7 @@ services:
   app:
     container_name: !reset null
     ports: !override
-      - "127.0.0.1:${E2E_PORT:-8100}:8000"
+      - "127.0.0.1::8000"
     environment:
       LLM_PROVIDER: fake
   worker:

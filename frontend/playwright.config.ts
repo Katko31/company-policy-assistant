@@ -24,11 +24,20 @@ if (STACK && !STACK_URL) {
   throw new Error("E2E_STACK=1 needs E2E_BASE_URL: run the stack suite through `make e2e`");
 }
 
+// Playwright empties its output directory when a run starts. Each run writes
+// to its own, or a second run (`make e2e` twice at once, or the UI suite
+// meanwhile) deletes the traces the first is still writing. `make e2e` names
+// it after its Compose project; everything stays under test-results/.
+const OUTPUT_DIR = process.env.E2E_OUTPUT_DIR ?? (STACK ? "test-results/stack" : "test-results/ui");
+
 export default defineConfig({
+  outputDir: OUTPUT_DIR,
   forbidOnly: CI,
   retries: 0,
   fullyParallel: true,
-  reporter: CI ? [["list"], ["html", { open: "never" }]] : [["list"]],
+  reporter: CI
+    ? [["list"], ["html", { open: "never", outputFolder: `${OUTPUT_DIR}/report` }]]
+    : [["list"]],
   use: {
     ...devices["Desktop Chrome"],
     trace: "retain-on-failure",

@@ -151,16 +151,21 @@ check-all: lint typecheck lint-imports  ## Full check; integration tests must ru
 # every table, and .env may point anywhere. Host and database are forced from
 # the environment, which pydantic-settings prefers to .env; the credentials
 # stay those of .env, which Compose gave the container.
-MIGRATION_CHECK_DB := policy_migration_check
+# Each run gets a fresh, unique name and never drops a database it did not
+# create: `createdb` fails on an existing name, and the cleanup trap is set
+# only after `createdb` succeeded, so a database that happens to share the
+# name is left alone.
+MIGRATION_CHECK_PREFIX := policy_migration_check
 
 check-migrations:  ## Upgrade, downgrade to base, upgrade again, on a throwaway database
-	@docker exec policy-postgres sh -c 'dropdb -U "$$POSTGRES_USER" --if-exists $(MIGRATION_CHECK_DB) && createdb -U "$$POSTGRES_USER" $(MIGRATION_CHECK_DB)'
-	@trap 'docker exec policy-postgres sh -c "dropdb -U \"\$$POSTGRES_USER\" --if-exists $(MIGRATION_CHECK_DB)"' EXIT; \
-	export POSTGRES_HOST=127.0.0.1 POSTGRES_DB=$(MIGRATION_CHECK_DB); \
+	@db="$(MIGRATION_CHECK_PREFIX)_$$(date +%s)_$$$$"; \
+	docker exec -e DB="$$db" policy-postgres sh -c 'createdb -U "$$POSTGRES_USER" "$$DB"' || exit 1; \
+	trap 'docker exec -e DB="$$db" policy-postgres sh -c "dropdb -U \"\$$POSTGRES_USER\" \"\$$DB\""' EXIT; \
+	export POSTGRES_HOST=127.0.0.1 POSTGRES_DB="$$db"; \
 	uv run alembic upgrade head \
 		&& uv run alembic downgrade base \
 		&& uv run alembic upgrade head \
-		&& echo "check-migrations: head -> base -> head passed on $(MIGRATION_CHECK_DB)"
+		&& echo "check-migrations: head -> base -> head passed on $$db"
 
 # Builds the image and starts the `full` profile, then checks /health: every
 # component must be ok, the database and the event stream reached from inside

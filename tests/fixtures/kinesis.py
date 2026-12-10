@@ -21,6 +21,10 @@ from tests.conftest import localstack_url
 if TYPE_CHECKING:
     from types_aiobotocore_kinesis import KinesisClient
 
+# GetRecords allows five calls per second per shard.
+_GET_RECORDS_PAUSE_SECONDS = 0.2
+_COUNT_RECORDS_TIMEOUT_SECONDS = 30.0
+
 
 def localstack_settings() -> Settings:
     """Settings pointing Kinesis at LocalStack.
@@ -87,7 +91,9 @@ async def records_in_stream(client: "KinesisClient", name: str) -> int:
     Read straight from Kinesis, before the consumer deduplicates by event_id:
     a request that published its event twice leaves one row in Parquet but two
     records here. Reads until a call returns nothing and reports the shard
-    caught up.
+    caught up. Bounded: pauses between calls (GetRecords allows five per
+    second per shard) and fails after a fixed timeout instead of spinning
+    until the CI job times out on a shard that keeps reporting lag.
     """
     shards = await client.list_shards(StreamName=name)
     assert len(shards["Shards"]) == 1, "helper assumes a single-shard test stream"
@@ -99,12 +105,20 @@ async def records_in_stream(client: "KinesisClient", name: str) -> int:
         )
     )["ShardIterator"]
     count = 0
-    while iterator:
-        page = await client.get_records(ShardIterator=iterator, Limit=1000)
-        count += len(page["Records"])
-        if not page["Records"] and page.get("MillisBehindLatest", 0) == 0:
-            break
-        iterator = page.get("NextShardIterator", "")
+    try:
+        async with asyncio.timeout(_COUNT_RECORDS_TIMEOUT_SECONDS):
+            while iterator:
+                page = await client.get_records(ShardIterator=iterator, Limit=1000)
+                count += len(page["Records"])
+                if not page["Records"] and page.get("MillisBehindLatest", 0) == 0:
+                    break
+                iterator = page.get("NextShardIterator", "")
+                await asyncio.sleep(_GET_RECORDS_PAUSE_SECONDS)
+    except TimeoutError:
+        pytest.fail(
+            f"stream {name} not caught up within {_COUNT_RECORDS_TIMEOUT_SECONDS} s;"
+            f" counted {count} records"
+        )
     return count
 
 

@@ -171,6 +171,28 @@ unrelated question ("what is the capital of Brazil") at most 0.13.
 
 ## Incidents behind the rules
 
+- **Step 10 audits (2026-12-10), six findings, then two more; all confirmed
+  and fixed, each shown to fail without the fix.**
+  - *`check-migrations` ran `downgrade base` on the configured database*,
+    which wipes every table. It moved to a throwaway database; the re-audit
+    found that a fixed name still let it drop an existing database of that
+    name. Each run now creates a uniquely named database and drops only one
+    it created: `createdb` fails on an existing name, and the cleanup trap is
+    set after it. A same-named database with a marker row survived both a
+    normal run and a forced collision, which exits 1.
+  - *Smoke accepted `event_stream: not_configured`.* It now requires every
+    listed component to be `ok`.
+  - *The image was built twice, `latest` followed any branch, and the cached
+    `apt-get upgrade` layer could keep stale packages.* Publishing now pushes
+    the scanned build by digest and tags that digest; `latest` only on
+    `main`; the runtime stage is rebuilt without cache. The publish path was run on the branch before merge:
+    Trivy scanned the same digest that received both tags.
+  - *The analytics e2e test passed with a duplicate publish*, because the
+    consumer deduplicates. It now counts stream records before
+    deduplication. The count loop had no bound and could spin until the CI
+    job timeout on a shard reporting lag; it now pauses between calls and
+    fails within 30 s.
+
 - **Step 8 audit (2026-12-06), eight findings, all confirmed and fixed with a
   test shown to fail without the fix.**
   - *Text reached Tempo through the library instrumentations.* Reproduced with

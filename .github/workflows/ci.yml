@@ -93,12 +93,14 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      PUBLISH: ${{ github.event_name == 'push' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       # Image references must be lowercase, and github.repository keeps the
       # owner's capitals (Katko31). metadata-action lowercases its own tags;
-      # the scan tag below is built from this name, so it has to be done here.
+      # the scan reference below is built from this name, so it is done here.
       - name: Image name
         run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
       - name: Image tags
@@ -106,6 +108,10 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE }}
+          # latest only from the explicit rule below. The default (auto) also
+          # puts latest on every semver tag, so releasing v1.2.3 from an old
+          # commit would move latest backwards.
+          flavor: latest=false
           tags: |
             type=sha,format=short
             type=ref,event=branch
@@ -113,43 +119,55 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
-      # Built into the local daemon first, so the scan sees exactly the image
-      # that is pushed next (the push reuses every layer from the cache).
-      - name: Build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          load: true
-          push: false
-          provenance: false
-          tags: ${{ env.IMAGE }}:scan
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - name: Scan for vulnerabilities
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: ${{ env.IMAGE }}:scan
-          severity: CRITICAL,HIGH
-          # Fail on what an update can fix; an unfixed CVE in the base image
-          # cannot be acted on and would only teach everyone to ignore red.
-          ignore-unfixed: true
-          exit-code: "1"
+
+      # The image that is scanned is the image that is published: one build,
+      # identified by its digest. On a pull request it is loaded into the
+      # runner's daemon and never leaves it. On main or a tag it is pushed by
+      # digest with no tag, so nothing can pull it by name yet; the scan reads
+      # that digest from the registry, and only a clean scan puts tags on it.
+      #
+      # no-cache-filters rebuilds the runtime stage every time. Its
+      # apt-get upgrade layer would otherwise be reused from the cache for as
+      # long as the base image and the RUN line stay the same, and miss every
+      # Debian fix released since. The builder stage, with the Python
+      # dependencies, still comes from the cache.
       - name: Log in to GHCR
-        if: github.event_name == 'push'
+        if: env.PUBLISH == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Publish
-        if: github.event_name == 'push'
+      - name: Build
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
-          provenance: mode=max
-          sbom: true
+          cache-to: type=gha,mode=max
+          no-cache-filters: runtime
+          load: ${{ env.PUBLISH != 'true' }}
+          tags: ${{ env.PUBLISH != 'true' && format('{0}:scan', env.IMAGE) || '' }}
+          outputs: ${{ env.PUBLISH == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || '' }}
+          provenance: ${{ env.PUBLISH == 'true' && 'mode=max' || 'false' }}
+          sbom: ${{ env.PUBLISH == 'true' }}
+      - name: Scan for vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.PUBLISH == 'true' && format('{0}@{1}', env.IMAGE, steps.build.outputs.digest) || format('{0}:scan', env.IMAGE) }}
+          severity: CRITICAL,HIGH
+          # Fail on what an update can fix; an unfixed CVE in the base image
+          # cannot be acted on and would only teach everyone to ignore red.
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Publish (tag the scanned digest)
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mapfile -t tags < <(jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          args=()
+          for tag in "${tags[@]}"; do args+=(--tag "$tag"); done
+          docker buildx imagetools create "${args[@]}" "$IMAGE@$DIGEST"
+          docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{json .Manifest.Digest}}'

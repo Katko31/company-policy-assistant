@@ -157,6 +157,42 @@ loaded into every Claude Code session. The rules these stories justify live in
   throwaway project at a Docker-chosen port), `image` 3 min after the other
   three. The Playwright browser cache was empty on that run.
 
+- **Step 12 — Terraform against LocalStack.** Branch `feat/terraform`
+  (2026-12-10).
+  - `infra/terraform`: module `event_stream` (one provisioned shard, 24 h,
+    KMS with the AWS-managed key) and `envs/local` (provider pointed at
+    LocalStack, local state on a Compose volume, committed lock file). A
+    one-shot Compose service applies it once LocalStack is healthy; it
+    replaced `infra/localstack/create-stream.sh`. `make tf-check` (fmt,
+    validate, TFLint, Trivy) runs from pinned images in `checks` and the
+    hook; `make tf-drift` after `make up` in `tests` and the hook.
+
+  *458 Python tests (integration included); `make e2e` green in 1 min with
+  the stream created by Terraform.* Each guard was shown to fail by breaking
+  it: Trivy on a stream without encryption (AWS-0064, HIGH); TFLint on an
+  untyped, undocumented, unused variable; `-lockfile=readonly` on a changed
+  provider constraint; `make up` on a failing validation rule (exit 2, with
+  the Terraform log); four mutations of the wiring (an S3 resource without an
+  endpoint override, an `env_file` on the service, a different Terraform
+  image in the Makefile, a stream name with a fallback), each failing its
+  unit test; the LocalStack test against the old script's stream
+  (`EncryptionType NONE`). A LocalStack restart left the state listing a
+  stream that was gone; the next apply refreshed and created it again, and
+  the consumer discarded its checkpoint for the new stream.
+
+  *Codex audit: two findings, both real.* `make smoke` (and `make e2e`)
+  started Terraform and went straight to `/health`; reproduced on a throwaway
+  project, a stream from the previous apply answered `ok` while the new apply
+  exited 1. Every target now waits for Terraform's exit code. `make up` waited
+  for "healthy" without a bound, polling forever after a container had
+  stopped. Both waits are now bounded and fail fast; shown on a stopped,
+  an unhealthy and a never-ready container, and on `make e2e` with a broken
+  configuration, which now stops before the smoke check. Second round, one
+  finding: the bound on `docker wait` came from GNU `timeout`, absent on
+  macOS, where the wait failed even after a good apply. Both waits now poll
+  `docker inspect`; shown with only `docker` and `sleep` on `PATH` (exited 0,
+  exited 1, missing, still running).
+
 ## Live runs
 
 **Step 8, 2026-12-06.**
@@ -420,3 +456,7 @@ unrelated question ("what is the capital of Brazil") at most 0.13.
 - **A consumer stopped after a fixed two seconds** read nothing when LocalStack
   was slow to open a shard. Then a deadline checked only between sleeps let a
   late read count as on time. `consume` now waits with `asyncio.wait_for`.
+- **`default_tags` made the first Terraform apply never converge**: LocalStack's
+  Kinesis drops the tags `CreateStream` sends, so every later plan added them
+  again. Found by a second plan, which is why `make tf-drift` runs after every
+  `make up` in the hook and CI.

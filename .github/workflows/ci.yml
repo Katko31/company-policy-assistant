@@ -52,6 +52,10 @@ jobs:
         run: make typecheck
       - name: Architectural boundaries
         run: make lint-imports
+      # Terraform, TFLint and Trivy run from pinned Docker images, the same
+      # ones `make` uses locally.
+      - name: Terraform (format, validate, lint, security scan)
+        run: make tf-check
       # The frontend gate: ESLint, Prettier, TypeScript, generated API types
       # up to date with openapi.json, and a production build. The Python
       # tests check openapi.json against the application; this checks the
@@ -82,8 +86,12 @@ jobs:
         run: uv sync --frozen
       - name: Create .env from the template (placeholders only)
         run: make env
-      - name: Start PostgreSQL, Redis and LocalStack
+      # Includes `terraform apply` against LocalStack: a configuration that
+      # does not apply fails here, before any test.
+      - name: Start PostgreSQL, Redis and LocalStack, apply Terraform
         run: make up
+      - name: Terraform converged (a second plan changes nothing)
+        run: make tf-drift
       - name: Apply migrations
         run: make migrate
       # --require-db and --require-localstack: a skipped integration test is a

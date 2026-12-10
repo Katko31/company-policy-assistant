@@ -155,7 +155,7 @@ def test_browser_journey_runs_in_its_own_project() -> None:
     # development containers. Every service the run starts must drop them.
     override = _e2e_override()
     compose = yaml.safe_load(COMPOSE.read_text())
-    started = {"postgres", "redis", "localstack", "migrate", "app", "worker"}
+    started = {"postgres", "redis", "localstack", "terraform", "migrate", "app", "worker"}
 
     for name in started:
         if "container_name" in compose["services"][name]:

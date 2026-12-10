@@ -11,7 +11,7 @@ FastAPI, pgvector, Kinesis, Polars, OpenTelemetry, TypeScript, Playwright — so
 the application stays small and runs locally, while following real production
 practices.
 
-## Status: all 11 steps done
+## Status
 
 | Step | Content | Status |
 |----|-----------|--------|
@@ -26,13 +26,14 @@ practices.
 | 9 | Integration tests, documentation | done |
 | 10 | CI/CD: GitHub Actions, image scan, GHCR | done |
 | 11 | Web interface (TypeScript, React), Playwright tests in CI | done |
+| 12 | Terraform: the event stream as code, applied to LocalStack, checked in CI | in progress |
 
 ## Quick start
 
 ```bash
 make install     # create .venv, install dependencies, activate git hooks
 make env         # create .env from the template
-make up          # start PostgreSQL, Redis and LocalStack (Kinesis)
+make up          # start PostgreSQL, Redis and LocalStack; Terraform creates the stream
 make migrate     # create the schema
 make dev         # run the server
 make worker      # in a second terminal: process uploaded documents
@@ -92,7 +93,8 @@ style, type, boundary and test checks before every commit and refuses the commit
 on failure.
 
 When the commit touches code, the hook **starts the infrastructure itself**
-(`make up`: PostgreSQL, Redis, LocalStack), applies migrations and runs
+(`make up`: PostgreSQL, Redis, LocalStack, `terraform apply`), checks that
+Terraform converged (`make tf-drift`), applies migrations and runs
 `make check-all`, so integration and LocalStack tests cannot silently skip. The
 invariants worth guarding — no transaction held across a model call, the HNSW
 index existing, cascade deletes, events reaching Kinesis — only exist against
@@ -104,7 +106,7 @@ typo is the kind of friction that gets a hook switched off.
 Commits touching `frontend/` also run `make fe-check` and the browser tests
 with a mocked API (`make e2e-ui`); they need Node and `make fe-install`, but
 no database. The full-stack browser journey rebuilds the image, so it is left
-to CI.
+to CI. Commits touching `infra/terraform/` also run `make tf-check`.
 
 Bypass deliberately with `git commit --no-verify`. If hooks were never
 activated, run `make hooks`.
@@ -117,8 +119,8 @@ targets as the hook:
 
 | Job | What it runs |
 |---|---|
-| `checks` | `make lint` (ruff, actionlint), `make typecheck`, `make lint-imports`, `make fe-check` (ESLint, Prettier, TypeScript, generated API types up to date, build) |
-| `tests` | `make up`, `make migrate`, `make check-all` (skips fail), `make check-migrations` (downgrade to base and back), `make smoke` (the built image answers `/health` with every component ok and serves the page) |
+| `checks` | `make lint` (ruff, actionlint), `make typecheck`, `make lint-imports`, `make tf-check` (Terraform fmt, validate, TFLint, Trivy config scan), `make fe-check` (ESLint, Prettier, TypeScript, generated API types up to date, build) |
+| `tests` | `make up` (applies Terraform to LocalStack), `make tf-drift` (a second plan changes nothing), `make migrate`, `make check-all` (skips fail), `make check-migrations` (downgrade to base and back), `make smoke` (the built image answers `/health` with every component ok and serves the page) |
 | `e2e` | `make e2e-ui` (18 browser tests, API mocked), `make e2e` (upload → indexing → cited answer on a throwaway stack); traces and the HTML report are kept as an artifact on failure |
 | `image` | after the other three: builds the image, scans it with Trivy (fixable CRITICAL/HIGH fail), and on `main` or a tag publishes it to GHCR |
 
@@ -128,7 +130,7 @@ a `pre-push` hook (`.githooks/pre-push`, activated by `make hooks`) refuses a
 push to `main` locally; bypass deliberately with `git push --no-verify`.
 CI holds no secrets: tests use `LLM_PROVIDER=fake`, and `.env` comes from
 `.env.example`. Dependabot proposes weekly updates for actions, Python
-packages and the base image, and each one goes through the same pipeline.
+packages, the Terraform AWS provider and the base image, and each one goes through the same pipeline.
 
 Published tags: `sha-<commit>`, `main` and `latest` for `main`; `1.2.3` and
 `1.2` for a `v1.2.3` tag. The package is private like the repository, so
@@ -141,6 +143,41 @@ docker pull ghcr.io/katko31/company-policy-assistant:latest
 
 There is no deployment step: `/chat` has no authentication, so the image is
 not meant to run anywhere public yet.
+
+### Infrastructure as code (Terraform)
+
+The Kinesis stream is declared in Terraform and applied to LocalStack; no AWS
+account is involved. The application never creates the stream it writes to.
+
+```
+infra/terraform/
+├── modules/event_stream/   the stream: name, shards, 24 h retention, KMS encryption
+├── envs/local/             AWS provider pointed at LocalStack; provider lock file
+├── run.sh                  init, then the given command (the Compose service's entry point)
+└── .tflint.hcl
+```
+
+`make up` starts a one-shot `terraform` service once LocalStack is healthy;
+it applies `envs/local` and exits, and the consumer waits for it to succeed.
+Region and stream name come from the same `.env` values the application reads.
+The service has no `env_file`: it only ever sees LocalStack's dummy
+credentials, and every AWS service it uses has an endpoint override.
+
+| Command | What it does |
+|---|---|
+| `make tf-check` | `tf-fmt`, `tf-validate`, `tf-lint` (TFLint), `tf-scan` (Trivy); no LocalStack needed |
+| `make tf-plan` | what would change in LocalStack |
+| `make tf-apply` | apply, asking first |
+| `make tf-drift` | fail if LocalStack differs from the code |
+| `make tf-format` | format the files |
+
+Every tool runs from a pinned Docker image, so nothing needs installing.
+State and provider plugins live on the `terraform-state` volume. LocalStack
+keeps nothing between restarts while the state does, so after `make down` and
+`make up` the state lists a stream that is gone: apply's refresh notices and
+creates it again. If Docker restarts a crashed LocalStack on its own, nothing
+reruns Terraform: `/health` reports `degraded` until `make up` or
+`make tf-apply`.
 
 ## Web interface
 
@@ -519,6 +556,7 @@ app/
 ├── prompts/            prompt templates
 └── db/                 SQLAlchemy models and sessions
 consumer/               separate process reading events from Kinesis
+infra/terraform/        the event stream as code, applied to LocalStack
 frontend/               web page (TypeScript, React, Vite) and Playwright tests
 observability/          Collector, Prometheus, Tempo and Grafana configuration
 sample_data/            example policy documents

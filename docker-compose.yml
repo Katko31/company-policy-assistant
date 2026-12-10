@@ -1,7 +1,8 @@
 # Local development stack.
 #
-# PostgreSQL, Redis and LocalStack (Kinesis) start by default; the API, the
-# Celery worker, the events consumer and the one-shot migration run under the
+# PostgreSQL, Redis and LocalStack (Kinesis) start by default, with the
+# one-shot `terraform` service that creates the event stream in LocalStack
+# (infra/terraform); the API, the Celery worker, the events consumer and the one-shot migration run under the
 # `full` profile. The OpenTelemetry Collector, Tempo, Prometheus and Grafana
 # run under the `observability` profile (`make up-obs`).
 #
@@ -72,25 +73,55 @@ services:
     container_name: policy-localstack
     environment:
       SERVICES: kinesis
-      # Must match the region and stream the application uses, or the stream
-      # is created somewhere the API never looks. No fallbacks, for the same
-      # reason as the database credentials: a silent mismatch is worse than a
-      # refusal to start.
       AWS_DEFAULT_REGION: ${AWS_REGION:?set AWS_REGION in .env (run 'make env')}
-      KINESIS_STREAM_NAME: ${KINESIS_STREAM_NAME:?set KINESIS_STREAM_NAME in .env (run 'make env')}
     ports:
       - "${LOCALSTACK_PORT:-4566}:4566"
-    volumes:
-      - ./infra/localstack/create-stream.sh:/etc/localstack/init/ready.d/create-stream.sh:ro
     healthcheck:
-      # Healthy means the stream exists, not merely that LocalStack answers:
-      # the init script runs after LocalStack reports itself ready.
-      test: ["CMD", "awslocal", "kinesis", "describe-stream-summary", "--stream-name", "${KINESIS_STREAM_NAME}"]
+      # Healthy means the Kinesis API answers. The stream itself is created by
+      # the `terraform` service, which waits for this.
+      test: ["CMD", "awslocal", "kinesis", "list-streams"]
       interval: 5s
       timeout: 5s
       retries: 20
       start_period: 10s
     restart: unless-stopped
+
+  terraform:
+    # Creates the AWS resources (the event stream) in LocalStack from
+    # infra/terraform/envs/local, then exits; whatever needs the stream waits
+    # for it to succeed, as `app` waits for `migrate`. A broken configuration
+    # therefore fails `make up` and every test run, not only a lint job.
+    #
+    # State lives on the `terraform-state` volume and outlives LocalStack,
+    # which keeps nothing: after a restart the stream is gone while the state
+    # still lists it. That is drift, and apply handles it -- its refresh finds
+    # the stream missing and creates it again. A restart Docker performs on its
+    # own (LocalStack crashed) does not rerun this service: the stream stays
+    # missing, and /health says "degraded", until `make up` or `make tf-apply`.
+    #
+    # No env_file, on purpose: .env may hold real AWS keys, and this process
+    # must only ever see LocalStack's dummy ones. Region and stream name come
+    # from the same .env values the application reads, with no fallback.
+    image: hashicorp/terraform:1.17.3
+    container_name: policy-terraform
+    entrypoint: ["/infra/run.sh"]
+    command: ["apply", "-input=false", "-auto-approve"]
+    working_dir: /infra/envs/local
+    environment:
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      TF_DATA_DIR: /state/.terraform
+      TF_IN_AUTOMATION: "1"
+      TF_VAR_region: ${AWS_REGION:?set AWS_REGION in .env (run 'make env')}
+      TF_VAR_stream_name: ${KINESIS_STREAM_NAME:?set KINESIS_STREAM_NAME in .env (run 'make env')}
+      TF_VAR_localstack_endpoint: http://localstack:4566
+    volumes:
+      - ./infra/terraform:/infra:ro
+      - terraform-state:/state
+    depends_on:
+      localstack:
+        condition: service_healthy
+    restart: "no"
 
   consumer:
     # Reads the event stream and writes date-partitioned Parquet. A separate
@@ -120,8 +151,8 @@ services:
     volumes:
       - events:/app/data/events
     depends_on:
-      localstack:
-        condition: service_healthy
+      terraform:
+        condition: service_completed_successfully
     restart: unless-stopped
     profiles:
       - full
@@ -364,6 +395,7 @@ services:
 
 volumes:
   postgres_data:
+  terraform-state:
   uploads:
   events:
   tempo_data:

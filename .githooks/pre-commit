@@ -46,7 +46,7 @@ fail() {
 # documentation is the failure that matters, and the cost of being wrong the
 # other way is six seconds.
 staged=$(git diff --cached --name-only --diff-filter=ACMR)
-if echo "$staged" | grep -qE '\.py$|^pyproject\.toml$|^docker-compose(\.[a-z0-9]+)?\.yml$|^Dockerfile$|^\.dockerignore$|^uv\.lock$|^Makefile$|^\.githooks/|^\.github/|^alembic\.ini$'; then
+if echo "$staged" | grep -qE '\.py$|^pyproject\.toml$|^docker-compose(\.[a-z0-9]+)?\.yml$|^Dockerfile$|^\.dockerignore$|^uv\.lock$|^Makefile$|^\.githooks/|^\.github/|^alembic\.ini$|^infra/'; then
     touches_code=1
 else
     touches_code=0
@@ -70,6 +70,17 @@ check_frontend() {
 
 check_frontend
 
+# Terraform's static checks (format, validate, lint, security scan) run from
+# Docker images. infra/ also counts as code above: `make up` applies it, so a
+# broken configuration fails there too, before the integration tests.
+if echo "$staged" | grep -qE '^infra/terraform/'; then
+    echo "${BOLD}pre-commit: commit touches infra/terraform/, running its checks${RESET}"
+    if ! docker info >/dev/null 2>&1; then
+        fail "Docker is not available, so the Terraform checks cannot run."
+    fi
+    make tf-check || fail "Terraform checks failed"
+fi
+
 if [ "$touches_code" -eq 0 ]; then
     echo "${BOLD}pre-commit: no backend code in this commit, running checks without the database${RESET}"
     make check || fail "checks failed"
@@ -87,12 +98,16 @@ fi
 # Idempotent: `make up` returns immediately when the container is already
 # healthy, so this costs six seconds once per session and nothing afterwards.
 if ! make up >/dev/null 2>&1; then
-    fail "could not start the infrastructure: PostgreSQL, Redis, LocalStack (see: make up)"
+    fail "could not start the infrastructure: PostgreSQL, Redis, LocalStack, Terraform (see: make up)"
 fi
 
 if ! make migrate >/dev/null 2>&1; then
     fail "could not apply migrations (see: make migrate)"
 fi
+
+# The configuration `make up` just applied must have converged: a second plan
+# with pending changes means it never will (see tf-drift in the Makefile).
+make tf-drift >/dev/null 2>&1 || fail "LocalStack does not match infra/terraform (see: make tf-drift)"
 
 # check-all runs the same lint, typecheck and boundary checks as check, then the
 # tests with --require-db, which turns a skipped integration test into a failure.

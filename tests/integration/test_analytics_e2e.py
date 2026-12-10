@@ -31,7 +31,7 @@ from app.integrations.llm.fake import FakeLLMClient
 from app.main import create_app
 from app.worker import _ingest
 from tests.conftest import localstack_url, skip_or_fail_without_database
-from tests.fixtures.kinesis import consume, stored_events
+from tests.fixtures.kinesis import consume, records_in_stream, stored_events
 from tests.integration.conftest import RecordingQueue
 
 if TYPE_CHECKING:
@@ -151,8 +151,15 @@ async def test_chat_requests_are_counted_by_the_summary(
     consumer = await consume(client_, name, tmp_path, records=4)
     assert consumer.stats.invalid_records == 0
 
+    # Counted before deduplication: the writer keeps one row per event_id, so
+    # an event published twice would still leave four rows in Parquet.
+    assert await records_in_stream(client_, name) == 4, (
+        "every request, failures included, publishes exactly one event"
+    )
+    assert consumer.stats.duplicates == 0
+
     stored = stored_events(tmp_path)
-    assert stored.height == 4, "every request, failures included, publishes exactly one event"
+    assert stored.height == 4
     assert set(request_ids) <= set(stored["request_id"].to_list())
 
     # No override: the summary comes through the application's own dependency.

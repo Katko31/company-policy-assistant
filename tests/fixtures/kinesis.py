@@ -81,6 +81,33 @@ async def consume(
     return consumer
 
 
+async def records_in_stream(client: "KinesisClient", name: str) -> int:
+    """Count every record in the stream's single shard, from the beginning.
+
+    Read straight from Kinesis, before the consumer deduplicates by event_id:
+    a request that published its event twice leaves one row in Parquet but two
+    records here. Reads until a call returns nothing and reports the shard
+    caught up.
+    """
+    shards = await client.list_shards(StreamName=name)
+    assert len(shards["Shards"]) == 1, "helper assumes a single-shard test stream"
+    iterator = (
+        await client.get_shard_iterator(
+            StreamName=name,
+            ShardId=shards["Shards"][0]["ShardId"],
+            ShardIteratorType="TRIM_HORIZON",
+        )
+    )["ShardIterator"]
+    count = 0
+    while iterator:
+        page = await client.get_records(ShardIterator=iterator, Limit=1000)
+        count += len(page["Records"])
+        if not page["Records"] and page.get("MillisBehindLatest", 0) == 0:
+            break
+        iterator = page.get("NextShardIterator", "")
+    return count
+
+
 def stored_events(root: Path) -> pl.DataFrame:
     """Everything `consume` wrote under `root`."""
     return pl.scan_parquet(root / "events" / "**" / "*.parquet", hive_partitioning=True).collect()

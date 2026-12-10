@@ -7,10 +7,11 @@ grounded prompt, calls an LLM, and returns an answer with source citations,
 publishing an analytics event along the way.
 
 The purpose of the project is to work through the technologies involved —
-FastAPI, pgvector, Kinesis, Polars, OpenTelemetry — so the application stays
-small and runs locally, while following real production practices.
+FastAPI, pgvector, Kinesis, Polars, OpenTelemetry, TypeScript, Playwright — so
+the application stays small and runs locally, while following real production
+practices.
 
-## Status: all 10 steps done
+## Status: all 11 steps done
 
 | Step | Content | Status |
 |----|-----------|--------|
@@ -24,6 +25,7 @@ small and runs locally, while following real production practices.
 | 8 | OpenTelemetry, Collector, Tempo, Prometheus, Grafana | done |
 | 9 | Integration tests, documentation | done |
 | 10 | CI/CD: GitHub Actions, image scan, GHCR | done |
+| 11 | Web interface (TypeScript, React), Playwright tests in CI | done |
 
 ## Quick start
 
@@ -71,6 +73,7 @@ Then:
 
 - http://127.0.0.1:8000/health — health check: database and event stream
 - http://127.0.0.1:8000/docs — Swagger UI
+- the web page: see [Web interface](#web-interface)
 
 Quality checks:
 
@@ -98,6 +101,11 @@ real services. Without Docker a code commit is refused.
 Documentation-only commits skip the database entirely: needing Docker to fix a
 typo is the kind of friction that gets a hook switched off.
 
+Commits touching `frontend/` also run `make fe-check` and the browser tests
+with a mocked API (`make e2e-ui`); they need Node and `make fe-install`, but
+no database. The full-stack browser journey rebuilds the image, so it is left
+to CI.
+
 Bypass deliberately with `git commit --no-verify`. If hooks were never
 activated, run `make hooks`.
 
@@ -109,11 +117,12 @@ targets as the hook:
 
 | Job | What it runs |
 |---|---|
-| `checks` | `make lint` (ruff, actionlint), `make typecheck`, `make lint-imports` |
-| `tests` | `make up`, `make migrate`, `make check-all` (skips fail), `make check-migrations` (downgrade to base and back), `make smoke` (the built image answers `/health` with every component ok) |
-| `image` | builds the image, scans it with Trivy (fixable CRITICAL/HIGH fail), and on `main` or a tag publishes it to GHCR |
+| `checks` | `make lint` (ruff, actionlint), `make typecheck`, `make lint-imports`, `make fe-check` (ESLint, Prettier, TypeScript, generated API types up to date, build) |
+| `tests` | `make up`, `make migrate`, `make check-all` (skips fail), `make check-migrations` (downgrade to base and back), `make smoke` (the built image answers `/health` with every component ok and serves the page) |
+| `e2e` | `make e2e-ui` (18 browser tests, API mocked), `make e2e` (upload → indexing → cited answer on a throwaway stack); traces and the HTML report are kept as an artifact on failure |
+| `image` | after the other three: builds the image, scans it with Trivy (fixable CRITICAL/HIGH fail), and on `main` or a tag publishes it to GHCR |
 
-`main` accepts changes only through a pull request with all three jobs green.
+`main` accepts changes only through a pull request with all four jobs green.
 GitHub does not enforce rulesets on a private repository on the free plan, so
 a `pre-push` hook (`.githooks/pre-push`, activated by `make hooks`) refuses a
 push to `main` locally; bypass deliberately with `git push --no-verify`.
@@ -132,6 +141,32 @@ docker pull ghcr.io/katko31/company-policy-assistant:latest
 
 There is no deployment step: `/chat` has no authentication, so the image is
 not meant to run anywhere public yet.
+
+## Web interface
+
+A single page for the whole flow: upload a document, watch it go from
+*Queued* to *Ready*, ask questions and read the answer with the passages it
+cites. TypeScript, React and Vite, in `frontend/`.
+
+- **From the image** (`make up-all`): http://127.0.0.1:8000/ — the API serves
+  the built page itself, so there is one origin and no CORS.
+- **While developing it**: `make fe-install` once, then `make dev`, `make
+  worker` and `make fe-dev`, and open http://127.0.0.1:5173/. Vite reloads on
+  every save and proxies the API to :8000.
+
+Questions are answered **one at a time**: the chat keeps the history under a
+conversation id, but neither retrieval nor the model sees earlier questions
+yet, so ask in full (*"Can I book a €240 hotel in Paris?"*, not *"And in
+Paris?"*).
+
+The page talks to the API only through types generated from its OpenAPI
+document (`make api-types`), and checks the shape of every response before
+using it. A test fails when the API changes and the types were not
+regenerated. Every error, from any layer, has one body —
+`{"error": {"code", "message"}}` — declared on each route, so the page can
+always show the service's own message and code. Everything the API returns is
+rendered as text, and the page is served with a strict Content Security
+Policy.
 
 ## Uploading documents
 
@@ -365,6 +400,9 @@ unaffected.
 ```bash
 make test           # everything; integration tests skip without Docker
 make check-all      # integration and LocalStack tests must run (needs make up + make migrate)
+make fe-check       # frontend lint, types, generated API types, build
+make e2e-ui         # browser tests of the page, API mocked (make fe-browsers once)
+make e2e            # browser journey on a throwaway full stack
 ```
 
 | Kind | Runs against | Covers |
@@ -372,6 +410,8 @@ make check-all      # integration and LocalStack tests must run (needs make up +
 | Unit (`tests/unit`) | nothing external | chunking, extraction, prompt building, guardrails, output parsing, retry classification, event schema, Polars analytics, consumer logic, telemetry sanitising, Compose wiring |
 | Integration (`tests/integration`) | real PostgreSQL + pgvector | ingestion end to end, HNSW index and ranking, recovery sweep, chat persistence and transaction windows, full chat through the real OpenAI adapters with the HTTP layer mocked |
 | LocalStack (`@pytest.mark.localstack`) | real Kinesis API (LocalStack) | producer → stream → consumer → Parquet; `/chat` → stream → consumer → `/analytics/summary` |
+| Browser, mocked (`frontend/e2e/ui`) | the built page in Chromium, every API call mocked | status polling, errors with their codes, malformed responses, upload, conversation id, markup rendered as text |
+| Browser, full stack (`frontend/e2e/stack`) | the image in a throwaway Compose project | upload → worker → Ready → question → answer citing the uploaded file |
 
 Rules the suite keeps:
 
@@ -386,6 +426,11 @@ Rules the suite keeps:
 - **The database belongs to the tests while they run.** Integration tests empty
   `documents` and `conversations` before each test and after the last one. Run
   `make seed` afterwards to get the sample documents back.
+- **Browser tests never touch the development stack.** The mocked suite fails
+  on any call it did not mock. `make e2e` starts its own Compose project —
+  own database, queue, volumes and a Docker-chosen port, with
+  `LLM_PROVIDER=fake` forced whatever `.env` says — and deletes it afterwards,
+  so two runs can even overlap.
 
 ## Database
 
@@ -415,7 +460,8 @@ URL at runtime from the application settings.
 
 ## Requirements
 
-Python 3.12+, [uv](https://docs.astral.sh/uv/), and Docker with Compose v2.
+Python 3.12+, [uv](https://docs.astral.sh/uv/), Docker with Compose 2.24+,
+and for the frontend Node 22.13+ (`frontend/.nvmrc`).
 
 ## Working with secrets
 
@@ -452,6 +498,7 @@ way, on purpose:
 | No Celery or Redis | Celery + Redis for ingestion | Embedding a large document does not belong inside an HTTP request; the restriction was lifted |
 | LangSmith tracing | Not used | It would send full prompts and answers to a third party, which the telemetry rules forbid |
 | Prometheus metrics endpoint | Metrics pushed over OTLP to the Collector | One telemetry pipeline for traces and metrics, from every process |
+| "Do not implement a frontend; Swagger UI is sufficient" | A small React page with Playwright tests | Added to practise TypeScript and browser testing; Swagger stays at `/docs` |
 
 `docs/history.md` records how each step was verified and the incidents behind
 the project's rules.
@@ -472,6 +519,7 @@ app/
 ├── prompts/            prompt templates
 └── db/                 SQLAlchemy models and sessions
 consumer/               separate process reading events from Kinesis
+frontend/               web page (TypeScript, React, Vite) and Playwright tests
 observability/          Collector, Prometheus, Tempo and Grafana configuration
 sample_data/            example policy documents
 tests/                  unit and integration tests

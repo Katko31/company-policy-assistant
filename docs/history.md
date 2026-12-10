@@ -114,7 +114,9 @@ loaded into every Claude Code session. The rules these stories justify live in
     plan. The ruleset was created anyway, so a plan change enables it, and
     `.githooks/pre-push` refuses a push to `main` until then.
 
-  *A full run takes about 6 minutes.* Each check was shown to fail by
+  *A full run takes about 6 minutes:* `image` waits for `tests`. Building
+  and scanning in parallel with `tests`, with only the publish waiting, would
+  save about 2 minutes; not worth the extra job yet. Each check was shown to fail by
   breaking something on purpose, in CI unless noted:
   - an E741 ruff violation fails `checks` and `tests`, and `image` is skipped;
   - LocalStack on a closed port gives 424 passed, 4 errors and 0 skipped, so
@@ -124,6 +126,32 @@ loaded into every Claude Code session. The rules these stories justify live in
   - a workflow typo fails actionlint (locally);
   - a push or a deletion of `main` is refused by the pre-push hook (locally,
     including a real `git push --dry-run`).
+
+- **Step 11 — Frontend and Playwright.** Branch `feat/frontend`
+  (2026-12-10).
+  - Vite + React 19 + TypeScript 5.9 in `frontend/`: upload, document list
+    with status polling, chat with sources. API types generated from the
+    application's OpenAPI document; one `ErrorResponse` body for every error,
+    declared on every route; responses shape-checked before use; served by
+    the API at `/` with a strict CSP, built in a Node stage of the image.
+  - Playwright: 18 UI tests against the built page with a mocked API, and one
+    journey (upload → worker → Ready → cited answer) against a throwaway
+    Compose project. CI gained `fe-check` in `checks` and an `e2e` job that
+    `image` waits for; the pre-commit hook runs the frontend checks for
+    commits touching `frontend/`.
+
+  *450 Python tests (integration included), 18 UI tests (54 of 54 over three
+  repeats), the journey in about 3 s on a warm stack.* Each guard was shown
+  to fail by breaking it: a stale `schema.ts` or `openapi.json`,
+  `dangerouslySetInnerHTML` (ESLint and a UI test), a type error, an
+  undeclared 422, a validation message echoing the input, an unlocked file
+  input, polling that never stops, an unmocked API call, the e2e override
+  without the fake provider or without its container-name reset, the smoke
+  check against an image without the page, a failing cleanup. Two journeys
+  and the UI suite ran at once and all passed, leaving no project or volume.
+  The page was also checked in Chromium for CSP violations (none). **Not yet
+  run in GitHub Actions**: the branch had not been pushed when this was
+  written.
 
 ## Live runs
 
@@ -170,6 +198,51 @@ scores confirm 0.22: relevant passages 0.33–0.61, unrelated questions at most
 unrelated question ("what is the capital of Brazil") at most 0.13.
 
 ## Incidents behind the rules
+
+- **Step 11 audits (2026-12-10), five rounds; every finding confirmed and
+  fixed, each shown to fail without the fix.**
+  - *The page was built but never served.* `GET /` was 404 and the image had
+    no build. The API now serves `GET /` and `/assets`, the Dockerfile builds
+    the frontend in a Node stage, and `make smoke` requires the page. The
+    first attempt mounted the build at `/`: a mount matches every path
+    fully, so `DELETE` on a document got the static files' 405 without an
+    `Allow` header. Hence page and assets only.
+  - *CI did not run the frontend checks*, and a body FastAPI cannot decode
+    returned an undocumented 400. `checks` runs `fe-check`; every route with
+    a body declares 400 and 422, which a test enforces.
+  - *FastAPI's own 422 echoed the rejected input* back to the caller (found
+    while unifying the error shape). The replacement names field paths and
+    error types only.
+  - *The chat claimed memory it did not have.* `conversation_id` only groups
+    stored history; the page now says each question stands alone.
+  - *`200 {}` blanked the whole page*, including the chat. Responses are
+    shape-checked, and each panel has an error boundary.
+  - *Finishing upload A erased file B* chosen meanwhile; *"nothing ready"*
+    was claimed from the first page of a longer list; *`frontend/.env.local`*
+    would have entered the Docker build context (`.dockerignore` patterns
+    match the root only unless prefixed with `**/`).
+  - *`make e2e` replaced the developer's containers.* It reused the fixed
+    container names, port and volumes of `make up-all`, left the API and
+    worker on the fake provider (the developer's `.env` selects OpenAI) and
+    the test document in their database. It is now a throwaway project per
+    run with names and ports reset (`!reset`).
+  - *Playwright included the stack suite by default*, and its base URL was
+    independent of the one the readiness check used. It is now opt-in and
+    requires the address `make e2e` checked.
+  - *A UI test raced the first answer* (the input stays editable while a
+    question is pending), and *the journey's 60 s indexing wait sat inside a
+    30 s test timeout*.
+  - *A cleanup failure after a passing test exited 0*, and *concurrent runs
+    shared one project*, so one run's cleanup could delete the other's
+    stack. Then *a shared Playwright output directory*: the second run
+    emptied it and deleted the first run's traces (found by running two
+    journeys at once). Finally the HTML report sat inside that directory.
+  - Found while testing, before any audit: TypeScript 7 broke the
+    typescript-eslint and openapi-typescript peer ranges (pinned to 5.9, no
+    `--legacy-peer-deps`); the mock fixture told an error reply from a body
+    by a `status` field that an accepted upload also has; the polling test
+    passed with polling that never stopped, because a fired fake timer's
+    request is answered asynchronously.
 
 - **Step 10 audits (2026-12-10), six findings, then two more; all confirmed
   and fixed, each shown to fail without the fix.**
